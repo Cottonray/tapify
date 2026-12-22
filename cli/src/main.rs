@@ -1,4 +1,4 @@
-//! `tapify` — one driver for Android, iOS and the web, without Appium or Playwright.
+//! `tapify` — one driver for Android, iOS, the web and desktop apps, without Appium or Playwright.
 //!
 //! ```text
 //! tapify --serial emulator-5560 start [--agent path/to/libtapify_agent.so]
@@ -15,12 +15,18 @@
 //!
 //! tapify serve --config agent.json         # lend this Mac's simulators to a server
 //!
+//! tapify --desktop apps | permissions      # macOS and Windows
+//! tapify --desktop --app TextEdit call '{"op":"dump"}'
+//! tapify --desktop --app TextEdit stdio | run steps.json
+//!
 //! tapify --web [--chrome <path>] [--headed] [--viewport 1100x720] run steps.json
 //! tapify --web stdio                       # one JSON op per line in, one answer per line out
 //! tapify --web bench --playwright <dir with node_modules/playwright> [--rounds 5]
 //! ```
 
 mod bench;
+#[cfg(any(target_os = "macos", windows))]
+mod desktop;
 mod device;
 mod ios;
 #[cfg(target_os = "macos")]
@@ -34,6 +40,8 @@ const USAGE: &str = "\
 tapify --serial <adb serial>   start | stop | call <json> | stdio | bench
 tapify --udid <ios device>     start [--app <bundle id>] | stop | call <json> | stdio | bench
 tapify --web                   run <file | -> | stdio | bench --playwright <dir>
+tapify --desktop               apps | permissions
+tapify --desktop --app <name>  run <file | -> | stdio | call <json> | bench --agent-desktop <path>
 tapify serve [--config agent.json]   (macOS)
 
 https://github.com/Cottonray/tapify";
@@ -59,6 +67,8 @@ fn main() -> Result<()> {
         _ => {}
     }
     let web = flag(&mut args, "--web");
+    let desktop = flag(&mut args, "--desktop");
+    let agent_desktop = take(&mut args, "--agent-desktop").map(PathBuf::from);
     let headed = flag(&mut args, "--headed");
     let udid = take(&mut args, "--udid");
     let serial = take(&mut args, "--serial");
@@ -118,6 +128,16 @@ fn main() -> Result<()> {
         };
     }
 
+    #[cfg(any(target_os = "macos", windows))]
+    if desktop {
+        return run_desktop(&args, app, agent_desktop, rounds);
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    if desktop {
+        let _ = agent_desktop;
+        bail!("--desktop works on macOS and Windows");
+    }
+
     let dev = device::Device::new(serial)?;
     match args.first().map(String::as_str) {
         Some("start") => {
@@ -141,6 +161,43 @@ fn main() -> Result<()> {
         }
         Some("bench") => bench::run(&dev, &appium, rounds)?,
         _ => bail!("usage: tapify --serial <id> start|stop|call <json>|stdio|bench, or tapify --web …"),
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn run_desktop(args: &[String], app: Option<String>, other: Option<PathBuf>, rounds: usize) -> Result<()> {
+    let what = args.first().map(String::as_str);
+    let arg = args.get(1).map(String::as_str);
+    if what == Some("permissions") {
+        println!("{}", desktop::permissions());
+        return Ok(());
+    }
+    if what == Some("bench") {
+        let (Some(other), Some(app)) = (other, app) else { bail!("bench needs --app <the form fixtures/desktop builds> and --agent-desktop <path of its binary>") };
+        return desktop::bench::run(&other, &app, rounds);
+    }
+    if !matches!(what, Some("apps" | "call" | "run" | "stdio")) {
+        bail!("usage: tapify --desktop apps|permissions, or --desktop --app <name> run <file|->|stdio|call <json>|bench");
+    }
+    let mut d = desktop::Desktop::new(app.as_deref())?;
+    match what {
+        Some("apps") => {
+            for a in d.call(&serde_json::json!({"op": "apps"}))?.as_array().into_iter().flatten() {
+                println!("{a}");
+            }
+        }
+        Some("call") => println!("{}", serde_json::to_string_pretty(&d.call(&serde_json::from_str(arg.unwrap_or("{}"))?)?)?),
+        Some("run") => {
+            let text = match arg {
+                None | Some("-") => std::io::read_to_string(std::io::stdin())?,
+                Some(file) => std::fs::read_to_string(file)?,
+            };
+            for op in serde_json::from_str::<Vec<serde_json::Value>>(&text)? {
+                println!("{}", d.call(&op)?);
+            }
+        }
+        _ => device::serve_lines(|req| d.call(req))?,
     }
     Ok(())
 }

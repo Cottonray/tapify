@@ -1,5 +1,5 @@
-// One set of functions for Android, iOS and the web. TAPIFY_TARGET picks which:
-//   web · android:<adb serial> · ios:<udid>
+// One set of functions for Android, iOS, the web and desktop apps. TAPIFY_TARGET picks which:
+//   web · android:<adb serial> · ios:<udid> · desktop (macOS and Windows; desktop:<app> for one that runs)
 import { spawn } from "node:child_process";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -9,11 +9,11 @@ import { test as nodeTest } from "node:test";
 import { fileURLToPath } from "node:url";
 
 /**
- * Text on screen, or `#id`: a resource id on Android, an identifier on iOS, a selector on the web.
+ * Text on screen, or `#id`: a resource id on Android, an identifier on iOS and the desktop, a selector on the web.
  * Write `text=#1` for text that looks like a selector.
  */
 export type Target = string;
-/** Phones know Back and Enter. The web takes any key name. */
+/** Phones know Back and Enter. The web and the desktop take any key name; on the desktop also `Mod+S`: Cmd on macOS, Ctrl on Windows. */
 export type Key = "Back" | "Enter" | (string & {});
 export type RequestOptions = {
   headers?: Record<string, string>;
@@ -25,7 +25,7 @@ export type RequestOptions = {
 };
 export type Comparison = "=" | "!=" | ">" | ">=" | "<" | "<=" | "contains";
 type Json = Record<string, any>;
-type Platform = "web" | "android" | "ios";
+type Platform = "web" | "android" | "ios" | "desktop";
 
 /** How long to wait for the screen, in ms. */
 const TIMEOUT = Number(process.env.TAPIFY_TIMEOUT) || 6000;
@@ -60,20 +60,35 @@ export class App {
   #child?: ChildProcessWithoutNullStreams;
   #replies?: AsyncIterator<string>;
   #stderr = "";
+  #window?: string;
 
   constructor(target = process.env.TAPIFY_TARGET || "web") {
     const [platform = "", ...rest] = target.split(":");
     this.#device = rest.join(":");
-    if (platform !== "web" && platform !== "android" && platform !== "ios")
-      throw new Error(`TAPIFY_TARGET is web, android:<serial> or ios:<udid>, not ${JSON.stringify(target)}`);
-    if (platform !== "web" && !this.#device) throw new Error(`Name the device: TAPIFY_TARGET=${platform}:<device>`);
+    if (platform !== "web" && platform !== "android" && platform !== "ios" && platform !== "desktop")
+      throw new Error(`TAPIFY_TARGET is web, android:<serial>, ios:<udid> or desktop, not ${JSON.stringify(target)}`);
+    if ((platform === "android" || platform === "ios") && !this.#device) throw new Error(`Name the device: TAPIFY_TARGET=${platform}:<device>`);
     this.platform = platform;
   }
 
-  /** A URL on the web, a package or bundle id on a phone. Starts the app fresh. */
+  /** A URL on the web, a package or bundle id on a phone, a name or path on the desktop. Starts the app fresh. */
   async open(where: string) {
+    this.#window = undefined;
+    if (this.platform === "desktop") return void (await this.#send({ op: "launch", app: where }));
     if (this.platform === "web") await this.#send({ op: "goto", url: where });
     else await this.#send({ op: "launch", package: where, bundleId: where });
+  }
+
+  /** Desktop: from here on, only the window with this title, or part of it. No title: all of the app's. */
+  async inWindow(title?: string) {
+    this.#only("desktop", "inWindow");
+    this.#window = title;
+  }
+
+  /** Desktop: picks from the menu bar, such as `File > Save`. */
+  async menu(path: string) {
+    this.#only("desktop", "menu");
+    await this.#send({ op: "menu", path, timeout: TIMEOUT });
   }
 
   /** Waits for the target, then taps it. Two numbers tap that point. */
@@ -86,7 +101,7 @@ export class App {
 
   /** Replaces what the field holds. */
   async fill(target: Target, value: string) {
-    if (this.platform === "web") return void (await this.#send({ op: "fill", ...this.#by(target), value, timeout: TIMEOUT }));
+    if (this.#direct) return void (await this.#send({ op: "fill", ...this.#by(target), value, timeout: TIMEOUT }));
     if (this.platform === "ios") {
       // iOS types where the cursor is, so what is there goes first.
       const field = await this.#field(target);
@@ -101,7 +116,7 @@ export class App {
 
   /** Picks an option by the label the user sees. */
   async select(target: Target, label: string) {
-    if (this.platform === "web") return void (await this.#send({ op: "select", ...this.#by(target), value: label, timeout: TIMEOUT }));
+    if (this.#direct) return void (await this.#send({ op: "select", ...this.#by(target), value: label, timeout: TIMEOUT }));
     await this.tap(target);
     await this.tap(label);
   }
@@ -113,7 +128,7 @@ export class App {
   }
 
   async press(key: Key) {
-    if (this.platform === "web") return void (await this.#send({ op: "key", key }));
+    if (this.#direct) return void (await this.#send({ op: "key", key }));
     const known = PHONE_KEYS[key];
     if (!known) throw new Error(`Phones have no ${key} key: use Back or Enter`);
     await this.#send({ op: "key", key: known.name, code: known.code });
@@ -179,12 +194,25 @@ export class App {
     if (!(await Promise.race([gone.then(() => true), sleep(5000, false, { ref: false })]))) child.kill();
   }
 
+  /** Phones do these in steps; the others have an op for each. */
+  get #direct() {
+    return this.platform === "web" || this.platform === "desktop";
+  }
+
+  #only(platform: Platform, what: string) {
+    if (this.platform !== platform) throw new Error(`${what} is for ${platform} targets, not ${this.platform}`);
+  }
+
   /** `exact` matters only for text: checks take a part of it, taps want all of it. */
   #by(target: Target, exact = true): Json {
     if (isSelector(target)) {
       const id = target.replace(/^css=/, "");
       if (this.platform === "web") return { selector: id };
       const name = id.replace(/^#/, "");
+      if (this.platform === "desktop") {
+        if (!id.startsWith("#")) throw new Error(`Desktop apps have #id, not ${target}`);
+        return { id: name };
+      }
       return this.platform === "ios" ? { text: name } : { id: name.slice(name.lastIndexOf("/") + 1) };
     }
     target = target.replace(/^text=/, "");
@@ -219,6 +247,7 @@ export class App {
     if (!node) return [];
     if (this.platform === "android") return [node.text];
     if (this.platform === "ios") return [String(node.value ?? "")];
+    if (this.platform === "desktop") return [node.value || node.text];
     return [node.fieldValue, node.fieldLabel].filter((v) => typeof v === "string");
   }
 
@@ -234,7 +263,7 @@ export class App {
   #start() {
     const built = fileURLToPath(new URL("../target/release/tapify", import.meta.url));
     const bin = process.env.TAPIFY_BIN || (existsSync(built) ? built : "tapify");
-    const pick = { web: ["--web"], android: ["--serial", this.#device], ios: ["--udid", this.#device] }[this.platform];
+    const pick = { web: ["--web"], android: ["--serial", this.#device], ios: ["--udid", this.#device], desktop: ["--desktop", ...(this.#device ? ["--app", this.#device] : [])] }[this.platform];
     const child = spawn(bin, [...pick, "stdio"]);
     this.#child = child;
     child.stderr.on("data", (d) => (this.#stderr = (this.#stderr + d).slice(-2000)));
@@ -245,12 +274,13 @@ export class App {
 
   async #send(op: Json): Promise<any> {
     if (!this.#child) this.#start();
+    if (this.#window !== undefined) op = { ...op, window: this.#window };
     this.#child!.stdin.write(JSON.stringify(op) + "\n");
     const { value: line, done } = await this.#replies!.next();
     if (done) throw new Error(`tapify stopped: ${this.#stderr.trim()}`);
     const reply = JSON.parse(line);
     if (reply.error) throw new Error(`${op.op} ${op.text ?? op.selector ?? op.id ?? ""}: ${reply.error}`);
-    // Phones answer { ok, value }. The web answers the value itself, or { value, us } when it is not an object.
+    // Phones and the desktop answer { ok, value }. The web answers the value itself, or { value, us } when it is not an object.
     return this.platform !== "web" || "value" in reply ? reply.value : reply;
   }
 }

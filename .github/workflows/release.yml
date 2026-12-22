@@ -30,7 +30,11 @@ jobs:
           - { target: x86_64-apple-darwin, os: macos-15 }
           - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04 }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { target: x86_64-pc-windows-msvc, os: windows-2025 }
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - name: The tag matches Cargo.toml
@@ -47,11 +51,16 @@ jobs:
       - name: Pack
         run: |
           mkdir -p out/tapify
-          cp target/${{ matrix.target }}/release/tapify LICENSE out/tapify/
-          cp -R ios out/tapify/
-          tar -czf tapify-${{ matrix.target }}.tar.gz -C out tapify
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/${{ matrix.target }}/release/tapify.exe LICENSE out/tapify/
+            (cd out && 7z a ../tapify-${{ matrix.target }}.zip tapify)
+          else
+            cp target/${{ matrix.target }}/release/tapify LICENSE out/tapify/
+            cp -R ios out/tapify/
+            tar -czf tapify-${{ matrix.target }}.tar.gz -C out tapify
+          fi
       - uses: actions/upload-artifact@v4
-        with: { name: "tapify-${{ matrix.target }}", path: "tapify-*.tar.gz" }
+        with: { name: "tapify-${{ matrix.target }}", path: "tapify-*.*" }
 
   release:
     needs: build
@@ -61,7 +70,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { pattern: "tapify-*", merge-multiple: true }
-      - run: sha256sum tapify-*.tar.gz > SHA256SUMS && cat SHA256SUMS
-      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes tapify-*.tar.gz SHA256SUMS
+      - run: sha256sum tapify-*.tar.gz tapify-*.zip > SHA256SUMS && cat SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes tapify-*.tar.gz tapify-*.zip SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}

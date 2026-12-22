@@ -154,6 +154,7 @@ impl Ios {
             .stdout(std::fs::File::create(&log)?)
             .stderr(std::fs::OpenOptions::new().append(true).open(&log)?);
         // Its own process group, so it outlives this command (like `start` on Android).
+        #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         let mut child = cmd.spawn().context("running xcodebuild")?;
         let until = Instant::now() + Duration::from_secs(180);

@@ -3,7 +3,7 @@ name = "tapify"
 version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
-description = "Drives Android devices through the Rust agent and Chrome over CDP; benchmarks against Appium and Playwright"
+description = "Drives Android, iOS, Chrome and desktop apps; benchmarks against Appium, Playwright and agent-desktop"
 
 [[bin]]
 name = "tapify"
@@ -14,9 +14,15 @@ anyhow = "1.0.104"
 serde_json = "1.0.154"
 tungstenite = "0.29.0"
 
-# `tapify serve`: the simulator's screen and touch, straight from Apple's frameworks.
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
 base64 = "0.22"
+
+# `--desktop`, and `tapify serve`: the simulator's screen and touch, straight from Apple's frameworks.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent", "NSGraphicsContext", "NSRunningApplication", "NSWorkspace", "libc", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-application-services = { version = "0.3", default-features = false, features = ["std", "HIServices", "AXActionConstants", "AXAttributeConstants", "AXError", "AXUIElement", "AXValue", "libc"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFBase", "CFCGTypes", "CFDictionary", "CFNumber", "CFRunLoop", "CFString"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation", "CGWindow", "CGError", "libc"] }
 block2 = "0.6"
 libc = "0.2"
 # CoreSimulator answers through XPC proxies, which forward methods they do not declare.
@@ -24,6 +30,14 @@ objc2 = { version = "0.6", features = ["disable-encoding-assertions"] }
 str0m = { version = "0.26.0", default-features = false, features = ["rust-crypto"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSError", "NSGeometry", "NSString", "NSUUID", "objc2-core-foundation"] }
 tungstenite = { version = "0.29.0", features = ["native-tls"] }
+
+# `tapify --desktop` on Windows: UI Automation and window messages.
+[target.'cfg(windows)'.dependencies]
+png = "0.18"
+windows = { version = "0.62.2", features = [
+  "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_System_Variant",
+  "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }
 
 [build-dependencies]
 dexgen = { path = "../dexgen" }

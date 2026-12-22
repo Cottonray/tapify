@@ -1,7 +1,7 @@
-# tapify — one Rust test driver for Android, iOS and the web
+# tapify — one Rust test driver for Android, iOS, the web and desktop apps
 
 A general-purpose driver that takes the place of both Appium and Playwright. Pick a target (`--serial` · `--web` ·
-`--udid`) and send the same JSON ops (`tapOn` · `find` · `setText` · `dump` …). It is all Rust.
+`--udid` · `--desktop`) and send the same JSON ops (`tapOn` · `find` · `setText` · `dump` …). It is all Rust.
 
 <p align="center">
   <picture>
@@ -15,16 +15,20 @@ A general-purpose driver that takes the place of both Appium and Playwright. Pic
 | Android | `--serial <adb serial>` | Appium + UiAutomator2 | works — scenario **2.9x**, session start **9x** |
 | Web (Chrome) | `--web` | Playwright | works — scenario **2.7x**, **3.9x** when observing after every action |
 | iOS | `--udid <simulator or device>` | Appium + XCUITest | works — simulator scenario **2.3x** (session start 1.6x) · real device over Wi-Fi scenario **2.5x** (session start 0.6x) |
+| macOS and Windows apps | `--desktop --app <name>` | agent-desktop | works — scenario **4.2x**, **5.2x** when observing after every action on macOS; not compared on Windows |
 
 **The goal is to be at least 2x faster than Appium and Playwright.** `bench`, which runs the same scenario both ways,
 is the yardstick, and changes that drop below 2x do not go in. Android: [Measurements](#measurements), web:
-[Web measurements](#web-measurements), iOS: [iOS measurements](#ios-measurements).
+[Web measurements](#web-measurements), iOS: [iOS measurements](#ios-measurements),
+desktop: [Desktop measurements](#desktop-measurements).
 
 # Install
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Cottonray/tapify/main/install.sh | sh
 ```
+
+On Windows, unpack `tapify-x86_64-pc-windows-msvc.zip` from the [releases](https://github.com/Cottonray/tapify/releases).
 
 Prebuilt for macOS and Linux (x86_64 and arm64), with the Android agent and the iOS runner included. The command goes to
 `~/.local/bin`; set `TAPIFY_INSTALL_DIR` to change that. No Rust is needed. What each target needs:
@@ -34,6 +38,7 @@ Prebuilt for macOS and Linux (x86_64 and arm64), with the Android agent and the 
 | Web | Chrome | `echo '[{"op":"goto","url":"https://example.com"},{"op":"observe"}]' \| tapify --web run -` |
 | Android | `adb` | `tapify --serial emulator-5554 start` |
 | iOS | a Mac with Xcode | `tapify --udid <udid> start` |
+| Desktop apps | macOS: the Accessibility permission. Windows: a logged-on session | `tapify --desktop apps` |
 
 To build from source instead:
 
@@ -52,8 +57,8 @@ cargo build --release -p tapify      # target/release/tapify
   </picture>
 </p>
 
-`js/index.ts` is a small TypeScript client on top of `stdio`. The same functions work on Android, iOS, the web and
-plain HTTP APIs, so a test does not change with the target. It has no dependencies and runs on Node 22.18+.
+`js/index.ts` is a small TypeScript client on top of `stdio`. The same functions work on Android, iOS, the web, desktop
+apps and plain HTTP APIs, so a test does not change with the target. It has no dependencies and runs on Node 22.18+.
 
 ```ts
 import { test } from "tapify";
@@ -67,7 +72,7 @@ test("transfer", async (app) => {
 ```
 
 ```bash
-TAPIFY_TARGET=web node --test transfer.test.ts   # or android:<serial>, ios:<udid>
+TAPIFY_TARGET=web node --test transfer.test.ts   # or android:<serial>, ios:<udid>, desktop
 ```
 
 | Function | What it does |
@@ -75,8 +80,9 @@ TAPIFY_TARGET=web node --test transfer.test.ts   # or android:<serial>, ios:<udi
 | `open(address)` | starts an app, or opens a URL |
 | `tap(target)` · `tap(x, y)` | waits for the target, then taps it |
 | `fill(target, value)` · `type(value)` | replaces a field's value · types into the focused field |
-| `select(target, option)` | picks from a `<select>` (web only) |
-| `press(key)` | `"Enter"` or `"Back"`; on the web any key name |
+| `select(target, option)` | picks from a `<select>` on the web, a pop-up list or combo box on the desktop |
+| `press(key)` | `"Enter"` or `"Back"`; on the web and the desktop any key name, such as `"Mod+S"` (Cmd on macOS, Ctrl on Windows) |
+| `inWindow(title)` · `menu("File > Save")` | desktop only: keeps to one window · picks from the menu bar |
 | `scrollDown(amount?)` · `scrollUp(amount?)` | scrolls one page (80% of the screen), or by `amount` |
 | `scrollUntilVisible(target, "down" \| "up")` | scrolls page by page until the target is on screen (down unless told); fails when the content ends first |
 | `expectVisible(target)` · `expectHidden(…)` | the text or element must be on screen, or gone; waits for it |
@@ -554,6 +560,84 @@ A 1-round run the same day also gave 2.5x.
   also measured before that change.
 - Scrolling to find an element off screen, long press, handling alerts.
 - Launching the runner without `xcodebuild` (the way to cut session start).
+
+# Desktop apps
+
+macOS and Windows. The idea of driving apps through accessibility with the user undisturbed, and the comparison below,
+come from Vercel's [agent-desktop](https://github.com/vercel-labs/agent-desktop); the code is tapify's own.
+
+## How it works
+
+- **The user keeps the mouse, the keyboard and the app in front.** No op moves the pointer, types into whatever has
+  focus or activates the app, except `activate` and `window` with `focus`, which exist for that.
+- **Reading**: macOS asks for all attributes of an element in one accessibility call. Windows fetches a whole window's
+  UI Automation tree in one cached request.
+- **Acting**: through accessibility where the control offers it (press, set a value, choose, scroll). Otherwise with events
+  sent to that window alone: `CGEventPostToPid` on macOS, `PostMessage` on Windows. Replies say which, in `via`.
+- **Windows can be covered or minimized.** On Windows a minimized window is laid out off screen for the length of an op.
+- **Several at once.** Run one `tapify --desktop` per app, or one per window of the same app with `window`. Keys, menus
+  and clicks use state an app has only once, so processes that drive the same app take turns at those.
+
+## Usage
+
+```bash
+tapify --desktop permissions                 # may it read and drive other apps?
+tapify --desktop apps
+tapify --desktop --app TextEdit call '{"op":"dump"}'
+tapify --desktop --app TextEdit stdio        # one op per line in, one reply per line out
+```
+
+| op | arguments | reply |
+|---|---|---|
+| `launch` | `app` (name, path, bundle id; on Windows also `package!app`), `args`, `force` | starts it fresh, behind what is in front. `force` discards unsaved work |
+| `attach` · `terminate` | `app` · `force` | |
+| `apps` · `windows` | | name, id, pid · id, title, bounds, `minimized` |
+| `dump` (`observe`) | `all` (also what is out of sight) | elements, each with a `ref` that holds until the next dump |
+| `find` · `assert` · `tapOn` · `fill` | `text` (+`exact`) · `id` · `role` · `ref`, `timeout`; `present` · `button`, `count` · `value` | as on the web |
+| `tap` · `drag` | `x`, `y`, `button`, `count` · `x`, `y`, `toX`, `toY` | screen points |
+| `type` · `setText` · `key` | `text` · `text` · `key`, such as `Mod+S` | the field written to last, or the one with focus |
+| `select` · `menu` | target + `value` · `path`, such as `File > Save` | |
+| `scroll` · `scrollTo` | as on the web | |
+| `window` | `action`: `move` · `resize` · `minimize` · `restore` · `close` · `focus` | |
+| `screenshot` | | `png` (base64) of the window alone, also when covered |
+
+Every op takes `window`, a title or an id, to keep to one window; given to `launch` or `attach` it holds for the ops after.
+
+## Limits
+
+- **Minimized windows on macOS**: macOS passes no clicks to them, and gives shortcuts and menus to another window when
+  the app has one. Bringing the window up would put it in front of the user, so those ops fail and say why. Everything
+  that goes through accessibility works. Merely covered windows have no such limits.
+- **Pop-up lists on macOS** raise their window for about a tenth of a second. The order of the windows is put back after.
+- An app may come forward by itself when it starts. The one that was in front is put back.
+- Windows: the program must run in the logged-on session, so not straight from SSH or a service. Apps that run as
+  administrator can be driven only by a tapify that does too.
+- Apps that draw everything themselves, such as games, have no elements: use `tap` and `screenshot`.
+- macOS needs Screen Recording for `screenshot`.
+
+## Desktop measurements
+
+`tapify --desktop --app "<Tapify Form.app>" --agent-desktop <binary> bench` runs the same steps in the form that
+[fixtures/desktop](fixtures/desktop) builds. agent-desktop runs as its MCP server and acts on refs from one snapshot. It
+declines pop-up lists without `--headed`, so that step is not in the scenario. "+ observe" reads the whole window after
+every step.
+
+2026-12-22, Apple M3 Pro, agent-desktop 1.4.1, 9 rounds, per-step medians (ms):
+
+| Step | agent-desktop | tapify | Ratio | agent-desktop + observe | tapify + observe | Ratio |
+|---|---:|---:|---:|---:|---:|---:|
+| look at the window | 156.2 | 27.3 | 5.7 | 168.8 | 23.0 | 7.3 |
+| fill a field | 46.2 | 22.6 | 2.0 | 218.3 | 48.6 | 4.5 |
+| press a checkbox | 508.7 | 124.3 | 4.1 | 730.3 | 159.1 | 4.6 |
+| choose a row | 437.2 | 38.2 | 11.4 | 634.5 | 48.6 | 13.0 |
+| check the choice | 212.5 | 24.4 | 8.7 | 386.8 | 45.6 | 8.5 |
+| press Send | 525.7 | 127.2 | 4.1 | 729.4 | 154.9 | 4.7 |
+| wait for the answer (the app takes 200 ms) | 218.0 | 135.6 | 1.6 | 367.0 | 141.8 | 2.6 |
+| **scenario total** | **2104.5** | **499.7** | **4.2** | **3235.2** | **621.6** | **5.2** |
+
+- agent-desktop's own `wait` took 1.5 to 5.6 s here, so its checks use repeated snapshots instead, which are quicker.
+- On Windows only tapify was run. Reading a WinForms window with a 200-row list takes it about 220 ms, nearly all of it
+  spent by the form answering.
 
 # License
 
