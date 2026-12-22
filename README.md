@@ -1,0 +1,544 @@
+# tapify — one Rust test driver for Android, iOS and the web
+
+A general-purpose driver that takes the place of both Appium and Playwright. Pick a target (`--serial` · `--web` ·
+`--udid`) and send the same JSON ops (`tapOn` · `find` · `setText` · `dump` …). It is all Rust and builds with `cargo`.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/benchmark-dark.svg">
+    <img src="assets/benchmark-light.svg" alt="Bar chart: the same scenario takes tapify 3.1 s against 9.0 s with Appium on Android, 97 ms against 263 ms with Playwright on the web, 4.8 s against 11.0 s with Appium on an iOS simulator, and 6.8 s against 17.1 s with WebDriverAgent on an iPhone" width="860">
+  </picture>
+</p>
+
+| Target | How to pick it | Replaces | Status |
+|---|---|---|---|
+| Android | `--serial <adb serial>` | Appium + UiAutomator2 | works — scenario **2.9x**, session start **9x** |
+| Web (Chrome) | `--web` | Playwright | works — scenario **2.7x**, **3.9x** when observing after every action |
+| iOS | `--udid <simulator or device>` | Appium + XCUITest | works — simulator scenario **2.3x** (session start 1.6x) · real device over Wi-Fi scenario **2.5x** (session start 0.6x) |
+
+**The goal is to be at least 2x faster than Appium and Playwright.** `bench`, which runs the same scenario both ways,
+is the yardstick, and changes that drop below 2x do not go in. Android: [Measurements](#measurements), web:
+[Web measurements](#web-measurements), iOS: [iOS measurements](#ios-measurements).
+
+# One test API for every target
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
+    <img src="assets/architecture-light.svg" alt="One test script drives Android, Chrome and iOS through the tapify binary" width="860">
+  </picture>
+</p>
+
+`js/index.ts` is a small TypeScript client on top of `stdio`. The same functions work on Android, iOS, the web and
+plain HTTP APIs, so a test does not change with the target. It has no dependencies and runs on Node 22.18+.
+
+```ts
+import { test } from "tapify";
+
+test("transfer", async (app) => {
+  await app.open("https://bank.test/transfer"); // a package name on Android, a bundle id on iOS
+  await app.fill("#amount", "1000");
+  await app.tap("Transfer");
+  await app.expectVisible("Transfer complete");
+});
+```
+
+```bash
+TAPIFY_TARGET=web node --test transfer.test.ts   # or android:<serial>, ios:<udid>
+```
+
+| Function | What it does |
+|---|---|
+| `open(address)` | starts an app, or opens a URL |
+| `tap(target)` · `tap(x, y)` | waits for the target, then taps it |
+| `fill(target, value)` · `type(value)` | replaces a field's value · types into the focused field |
+| `select(target, option)` | picks from a `<select>` (web only) |
+| `press(key)` | `"Enter"` or `"Back"`; on the web any key name |
+| `scrollDown(amount?)` · `scrollUp(amount?)` | scrolls one page (80% of the screen), or by `amount` |
+| `scrollUntilVisible(target, "down" \| "up")` | scrolls page by page until the target is on screen (down unless told); fails when the content ends first |
+| `expectVisible(target)` · `expectHidden(…)` | the text or element must be on screen, or gone; waits for it |
+| `expectValue(target, op, value)` | what the element holds must compare true: `=` `!=` `>` `>=` `<` `<=` `contains`. Amounts compare as numbers, so `$1,000` = `1000` |
+| `request(method, url, options)` | calls an API; checks `status` and `contains` |
+
+A target is the text on screen, or a selector when it looks like one: `#id`, `.class`, `[attr]` or `css=…`. Prefix
+`text=` to look for text that looks like a selector. Taps match the whole text; `see` matches part of it, ignoring case.
+`TAPIFY_BIN` names the binary and `TAPIFY_TIMEOUT` the wait in ms (default 6000).
+
+# Android
+
+## How it works
+
+```
+host: tapify ──adb forward──▶ device: @tapify-agent (abstract unix socket)
+                                            │
+            app_process -cp boot.dex tapify.Boot  libtapify_agent.so
+                                            │  System.load → Java_tapify_Boot_run
+                                            ▼
+                                  Rust agent (jni-sys) ── UiAutomation
+```
+
+- **`dexgen`**: writes one 576-byte dex directly from Rust: a single class `tapify.Boot` with `main(String[])`, which
+  `System.load`s the agent `.so` and calls the native `run`. `cli/build.rs` generates it at build time and embeds it
+  in the binary, so no Java tooling is needed. If `dexdump` is available, a test (`dexdump_accepts_it`) runs the same
+  structural checks the runtime does.
+- **`agent`**: an Android `cdylib`. `app_process` sets up the whole runtime (the same path as `uiautomator` and
+  scrcpy), so the agent only prepares the main Looper, attaches to `UiAutomation` **once** and serves requests,
+  one JSON line each way.
+- **`cli`** (`tapify`): pushes and starts the agent (`start`), sends requests (`call`), compares with Appium (`bench`).
+- **`xtask`**: finds the NDK and builds the agent.
+
+## Why it is fast
+
+| | Appium (UiAutomator2) | Rust agent |
+|---|---|---|
+| Request path | client → Appium (Node) HTTP → adb forward → UiAutomator2 server on the device, HTTP | host → adb forward → one JSON line on a device socket |
+| Before a find | `waitForIdle` every time (until the screen is quiet for 500ms) | no wait; reads the cached tree directly (0.5ms) |
+| Tap + find | find and click are two HTTP calls, and up to four UiSelectors for the same text | one `tapOn` |
+| Session | check and start the server apk | start `app_process` |
+
+Reading fast is paid for with a correctness check. Right before an action (tap, key, swipe, input) the agent takes a
+**screen fingerprint** (a hash of the visible nodes' text, ids, positions and checked/selected/focused state). After
+the action it polls every 10ms until the fingerprint changes (up to 1.5s), then waits for 30ms of quiet. A tap that
+opens a screen keeps the old screen up while the new one is slow to appear; without this the next find could match the
+same text on the screen that is leaving. A tap that changes nothing pays that 1.5s once.
+
+Text matching follows Maestro's rules: text or content description equal, or a regex that
+matches **the whole** string. Input goes in with `ACTION_SET_TEXT`, so any language goes in as is.
+
+## Usage
+
+```bash
+rustup target add aarch64-linux-android x86_64-linux-android
+cargo xtask agent                      # both ABIs; NDK from ANDROID_NDK_HOME or $ANDROID_HOME/ndk
+cargo build --release -p tapify
+
+# One op per line in, one reply per line out (for a long-running runner). Starts the agent, and
+# stops it when input ends, so the device's UiAutomation slot is free again.
+target/release/tapify --serial emulator-5560 stdio
+
+# Always name the device, so nothing lands on a phone that happens to be plugged in
+target/release/tapify --serial emulator-5560 start
+target/release/tapify --serial emulator-5560 call '{"op":"tapOn","text":"Network & internet"}'
+target/release/tapify --serial emulator-5560 stop
+```
+
+| op | arguments | reply |
+|---|---|---|
+| `ping` | | agent version |
+| `dump` | | `UiNode[]`, text, ids, bounds and state of every visible node |
+| `find` | `text` or `id`, `timeout` (ms, default 0) | first match, or `null` |
+| `tapOn` | `text` or `id`, `timeout` (default 5000) | the node tapped; error if none |
+| `tap` | `x`, `y` | |
+| `swipe` | `from:[x,y]`, `to:[x,y]`, `ms` | |
+| `longPress` | `text` or `id`, or `x` and `y`; `ms` (default 600) | |
+| `scroll` | `direction` (`down` · `up`), `amount` (px, default 80% of the screen) | |
+| `scrollTo` | `text` or `id`, `direction` (`down` · `up`), `max` pages (default 20) | the node, or `null` once the content stops moving |
+| `focused` | | the node with input focus, or `null` |
+| `app` | | package in front |
+| `launch` | `package`, `clear` (wipe its data first) | starts it fresh; returns when it is in front |
+| `terminate` | `package` | |
+| `setText` | `text`, `append` (default false), `timeout` | replaces the focused field, or adds to it; waits for a field to appear |
+| `key` | `code` (Android keycode, 4 = back) | |
+| `settle` | `quiet`, `max` | |
+| `quit` | | the agent releases UiAutomation and exits |
+
+Replies on the device socket carry `us` (microseconds spent inside the agent). `stdio` answers
+`{"ok":true,"value":…}` or `{"ok":false,"error":…}`.
+
+`text` also matches as a regex. **Checks should pass `"exact":true`**: as a regex `1.000` matches `1,000` too.
+
+`launch` and `terminate` run through adb on the host, so they work in `call` and `stdio`, not on the device socket.
+
+To ship the binary without this checkout, put the agents next to it as `agent/<abi>/libtapify_agent.so`
+(`arm64-v8a`, `x86_64`). A static Linux build needs no container:
+`CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --release -p tapify --target x86_64-unknown-linux-musl`.
+
+**Only one UiAutomation can attach per device.** While the agent runs, Appium, Maestro and `uiautomator dump` cannot
+attach, and the other way round. `stop` before using another tool. `bench` keeps this order itself.
+
+## Measurements
+
+`tapify --serial <id> --rounds N bench` runs the same scenario (Settings: enter and leave two screens, read the screen
+tree, type into the search field, back twice) on the same device through Appium and through Rust. The Appium
+side sends the calls a plain Appium runner sends for each step, with default settings
+(Appium 2.19.0 + UiAutomator2 4.2.3, same capabilities). Each round relaunches Settings; that reset is not timed.
+Animations are off.
+
+Re-measured 2026-12-16 (Apple M3 Pro, same emulator, 5 rounds): scenario total Appium
+9,006ms · tapify 3,141ms · **2.9x**; session start 2,901ms · 321ms · **9.0x**. The first measurement, 2026-12-15:
+
+2026-12-15, Mac (Apple Silicon) emulator, Android 16 (API 36) arm64, per-step medians:
+
+| Run | Appium | Rust | Ratio |
+|---|---|---|---|
+| 1st — 5 rounds, 80ms quiet | 8,882ms | 3,157ms | **2.8x** |
+| 2nd — 10 rounds, 30ms quiet | 12,368ms | 3,074ms | **4.0x** |
+| Session start (1st / 2nd) | 1,773 / 1,700ms | 358 / 198ms | **5.0x / 8.6x** |
+| Reading the screen tree (2nd) | 784ms | 4.9ms | 160x |
+
+Appium's numbers swung a lot between the two runs; Rust's barely moved. A single back press is slower in Rust
+(≈300ms vs 130–300ms) because Rust waits until the screen has actually changed, while Appium pays that wait as 500ms
+on the next find. That is why the comparison is on the scenario total, not on single steps.
+
+2026-12-21, Linux x86_64 emulator, Android 14 (API 34), Appium in the same container, 3 rounds: scenario total Appium
+9,199ms · tapify 3,187ms · **2.9x**; session start 3,622ms · 220ms · **16.5x**. That screen is 720x1600 at density 320,
+where Settings opens with "Display" below the fold and the bench stops with `tapOn Display: not found`. It ran at
+`wm density 240`, for both sides.
+
+## Not there yet
+
+- Speaking the adb protocol directly instead of calling the `adb` binary.
+
+# Web
+
+## How it works
+
+```
+tapify ──WebSocket(CDP)──▶ Chrome (headless) ── one browser context per page
+                              └ window.__tapify (find · wait · observe inside the page)
+```
+
+- Talks Chrome DevTools Protocol directly, without Playwright. The one dependency is `tungstenite` (synchronous
+  WebSocket).
+- Chrome starts with **exactly the switches Playwright 1.63 uses**. By default it uses the
+  `chromium_headless_shell` Playwright downloaded, else an installed Chrome (override with `--chrome` ·
+  `TAPIFY_CHROME`).
+- A session is one browser context (Playwright's `newContext` + `newPage`). New pages attach themselves and stay paused
+  until set up (`setAutoAttach` + `waitForDebuggerOnStart`). Closing the page closes its context.
+
+## Why it is fast
+
+| | Playwright | tapify |
+|---|---|---|
+| Waiting | the client round-trips per check (visible · stable · not covered · enabled) | the same checks run **inside the page** every 10ms; one round trip |
+| Click | mouse move, down and up, each awaited | all three **sent at once**, replies collected together |
+| After a click | waits for a navigation it started to commit before the next action | does not wait; the next find waits until it finds its target on the new page, with the same result |
+| Observe (`url`, title, outline, elements) | four calls: `url` · `title` · `ariaSnapshot` · `evaluateAll` | one evaluate |
+| New session | waits for a renderer to start (about 30ms) | keeps a **spare page** ready while idle (`prepare_spare`) |
+
+Matching follows Playwright's `getByText`: the whitespace-collapsed text is equal (`exact`, the default) or contains the
+text ignoring case (the text of `assert`); of the matches, the first visible innermost element wins. A click goes only
+to an element that is visible, enabled, on screen (scrolled to the middle otherwise) and on top at that point.
+
+## Usage
+
+```bash
+cargo build --release -p tapify
+
+# A list of ops in order; stops at the first failure
+echo '[{"op":"goto","url":"https://example.com"},{"op":"assert","text":"documentation examples"},
+      {"op":"tapOn","text":"Learn more"},{"op":"assert","text":"Example Domains"}]' \
+  | target/release/tapify --web run -
+
+# One op per line in, one reply per line out (for a long-running runner)
+target/release/tapify --web --viewport 1100x720 stdio
+```
+
+| op | arguments | reply |
+|---|---|---|
+| `goto` | `url`, `timeout` (default 30000) | waits for DOMContentLoaded |
+| `find` | `text` (+`exact`) · `id` · `selector`, `timeout` (default 0) | first match, or `null` |
+| `tapOn` (`click`) | as above, `timeout` (default 5000) | the element clicked; error if none |
+| `tap` | `x`, `y` | |
+| `fill` | as above + `value` | clears the field and puts the value in |
+| `setText` | `text` | replaces the focused field's content (same meaning as on Android) |
+| `type` | `value` | types into whatever has focus |
+| `key` | `key` (`Enter` · `Tab` · `Escape` · arrows · a single character …; `Back` goes back in history) | |
+| `select` | target as `tapOn`, `value` (option value or label) | picks an option of a `<select>` |
+| `scroll` | `direction` (`down` · `up`), `amount` (px, default 80% of the viewport height) | turns the wheel at the middle of the screen |
+| `scrollTo` | target as `find`, `direction`, `max` pages (default 20) | the element, or `null` once the content stops moving |
+| `assert` | `text` (contains) · `selector`, `present` (default true), `timeout` (default 6000) | |
+| `observe` (`dump`) | | the state of the page (`url` · `title` · `tree` · `elements`) |
+| `screenshot` | | `png` (base64) |
+
+Replies carry `us` (microseconds spent).
+
+**What "visible" means** (2026-12-17). `assert` · `find` look at the screen **as it is now**, as on Android and iOS:
+the box has to overlap the viewport and every clipping ancestor (`overflow` hidden · clip · auto · scroll). Playwright
+only asks for a box, so a closed drawer pushed off screen (`fixed` + `transform`), a carousel slide parked beside an
+`overflow:hidden` track, or a menu item scrolled 840px up counted as visible and an `assert` passed on something no one
+could see. `tapOn` · `fill` still accept anything the user could scroll to, scroll it
+in, then act. To check text further down, `scroll` first (or `tapOn` it).
+
+## Web measurements
+
+`tapify --web bench --playwright <folder that has node_modules/playwright>` runs the same scenario (follow a link ·
+check · come back · open a hidden form · fill two fields · submit with Enter · check the result · type into a memo
+field · scroll · go to a URL · check) through Playwright and through tapify, with the same Chrome binary, the same
+switches and the same viewport. The Playwright side makes the usual locator calls for each
+action ([bench/playwright-web.mjs](bench/playwright-web.mjs)). Pages come
+from a small server the bench starts (two pages of 150 and 300 transaction rows). Each browser first does one untimed
+warm-up lap. "+ observe" means observing after every action, as a recording or AI-driven runner does.
+
+2026-12-16, Apple M3 Pro, HeadlessChrome 160.0.8195.19, Playwright 1.63.0, 10 rounds, 1100×720, per-step medians (ms):
+
+| Step | Playwright | tapify | Ratio | Playwright + observe | tapify + observe | Ratio |
+|---|---:|---:|---:|---:|---:|---:|
+| click link (accounts) | 45.6 | 3.8 | 11.8 | 82.6 | 9.0 | 9.2 |
+| check (transactions) | 12.9 | 15.6 | 0.8 | 16.0 | 14.0 | 1.1 |
+| click link (home) | 37.6 | 2.4 | 16.0 | 62.0 | 8.8 | 7.1 |
+| click button (transfer) | 29.8 | 14.6 | 2.0 | 28.3 | 2.7 | 10.4 |
+| check (recipient) | 1.5 | 0.8 | 1.9 | 14.1 | 1.2 | 11.6 |
+| fill #to | 2.0 | 0.6 | 3.3 | 14.0 | 1.6 | 8.7 |
+| fill #amount | 1.5 | 0.5 | 2.9 | 13.7 | 1.4 | 9.6 |
+| Enter | 0.4 | 0.2 | 1.9 | 12.7 | 1.1 | 11.4 |
+| check (transfer done; the page shows it 30ms later) | 76.3 | 32.8 | 2.3 | 36.1 | 33.9 | 1.1 |
+| click #memo | 18.6 | 0.9 | 21.4 | 23.4 | 1.7 | 13.8 |
+| type text | 0.6 | 0.3 | 2.1 | 11.7 | 1.3 | 9.4 |
+| scroll | 17.1 | 9.3 | 1.8 | 20.3 | 5.0 | 4.1 |
+| go to URL | 6.2 | 4.2 | 1.5 | 39.8 | 16.3 | 2.4 |
+| check (balance) | 12.5 | 10.9 | 1.2 | 15.8 | 3.1 | 5.1 |
+| **scenario total** | **262.6** | **96.9** | **2.71** | **390.7** | **101.1** | **3.86** |
+| browser start + first page | 98.8 | 107.5 | 0.9 | | | |
+| new session on a running browser (spare page ready) | 28.2 | 0.00 | ≫ | | | |
+| new session on a running browser (no spare page) | 28.2 | 37.2 | 0.8 | | | |
+
+- Clicks that navigate differ most, because Playwright waits for the navigation to commit; in tapify that wait moves
+  to the next check (why "check (transactions)" is 0.8x). Hence **compare totals**, not single steps.
+- **Browser start is a tie.** Most of it is the ~80ms it takes the Chrome process to come up, which no driver can
+  shave. A runner starts the browser once and opens a page per session, so the wait it really sees is the "new session"
+  row.
+- **A new session without a spare page is still 0.8x.** That is renderer start-up, which the spare page hides. Calling
+  `prepare_spare` between sessions is up to the caller.
+
+# iOS
+
+## How it works
+
+`ios/TapifyAgent` is one XCUITest that never finishes (one Objective-C file plus a hand-written minimal Xcode
+project). Started with `xcodebuild test-without-building`, it listens on a port and speaks **the same protocol** as
+the Android agent (one JSON request per line, one reply per line). The port is derived from the UDID, so several
+simulators or devices can each have their own agent.
+
+**Simulator**: it shares the Mac's loopback, so the CLI dials `127.0.0.1` directly; no port forward needed.
+
+**Real device**: the CLI connects over the CoreDevice tunnel Xcode keeps to a paired phone (one IPv6 address, over USB
+or Wi-Fi alike). It asks `devicectl` for the tunnel address and dials the same port there, so neither a usbmux port
+forward nor a cable is needed (measured round trip: 15ms over Wi-Fi). On a device the agent listens on every
+interface but **only accepts peers on loopback or a ULA address (`fd00::/8`, which is what tunnel addresses are)** and
+hangs up on anyone else (the phone's Wi-Fi LAN). Device builds are signed with `TAPIFY_TEAM` (your Apple team ID — the
+OU of your Apple Development certificate); Xcode fetches the provisioning profile itself (`-allowProvisioningUpdates`,
+with the account signed in to Xcode). The phone must be unlocked; if it is locked, `start` prints
+"waiting for … to be unlocked" and waits. The "Automation Running" banner shown during a test is drawn by iOS (the
+same happens with WebDriverAgent).
+
+`start` runs `xcodebuild build-for-testing` first when the build is older than the sources (output in `target/ios`
+for simulators, `target/ios-device` for devices). **There is one XCTest UI session per simulator or device.** While the
+agent runs, WebDriverAgent (Appium) cannot attach, and the other way round. `stop` before using another tool; `bench`
+keeps this order itself.
+
+## Why it is fast
+
+- **One hop.** tapify → agent. Appium crosses HTTP twice: client → Appium (node) → WebDriverAgent.
+- **Waiting happens inside the agent.** A find walks one snapshot of the app in memory and, if nothing matches, pauses
+  50ms and takes another. Appium's client re-sends the find every 250ms. (Snapshotting back to back keeps the app's
+  main thread busy answering and makes the awaited screen appear later — the Accessibility screen went from 1.6s to
+  1.0s with the pause.)
+- **A tap does not wait for the app to go idle.** Touches go straight to XCTest's event synthesizer (the same private
+  classes WebDriverAgent uses). The default tap in XCTest and WebDriverAgent waits until every animation in the app has
+  stopped; tapify returns once the 10ms touch is out and leaves waiting for the new screen to the next find. Each event
+  waits for the previous one to complete, so events never overlap.
+- **In exchange, `tapOn` checks the target is still.** It taps only when the position matches within 4pt across two
+  consecutive snapshots, so a screen still sliding in is not tapped at a stale spot (we hit this: right after launch
+  Settings inserts a row and the list drops 87pt). It does not wait for the sub-point tail of a spring animation.
+- **Typing also goes through the synthesizer,** at 60 characters per second (WebDriverAgent's default). XCTest's
+  `typeText:` was several times slower.
+- **It steps around floating bars.** iOS 26 Settings has a search bar floating at the bottom of the screen, and it
+  takes touches about 30pt beyond its drawn outline. Tapping the middle of a row half under it (General, on the phone)
+  does nothing — XCTest's hit test (`hitPoint:`) still says "hittable", and both XCTest's own coordinate tap and
+  WebDriverAgent's click miss the same way (measured). So `tapOn` finds search fields, tab bars and toolbars in the
+  snapshot (skipping screen-sized toolbar containers), and when the target is within 32pt above or below one, it taps
+  the part of the target clear of it; if less than 8pt is clear, it drags the list so the target is near the middle
+  and looks again.
+
+## Usage
+
+```bash
+# Needs Xcode. Boot simulators first (xcrun simctl boot <udid>).
+# For a device, use its UDID from `xcrun devicectl list devices` and give a signing team: export TAPIFY_TEAM=<team ID>
+cargo build --release -p tapify
+target/release/tapify --udid <udid> start --app com.apple.Preferences   # builds the first time: tens of seconds
+target/release/tapify --udid <udid> call '{"op":"tapOn","text":"General"}'
+target/release/tapify --udid <udid> stop
+```
+
+| op | arguments | reply |
+|---|---|---|
+| `ping` | | `pong` |
+| `app` · `activate` · `launch` | `bundleId` | sets the app to drive. `activate` brings it to the front (launching it if needed); `launch` starts it fresh |
+| `find` | `text`, `exact` (default true), `type` (e.g. `SearchField`), `timeout` (ms, default 10000) | first visible match, or `null` |
+| `tapOn` | as `find` | the element tapped; error if none |
+| `tap` | `x`, `y` (points) | |
+| `swipe` | `x1`, `y1`, `x2`, `y2`, `duration` (ms, default 300) | drags, holds 0.15s, then lifts (so the list does not fling on) |
+| `type` · `setText` | `text`, `timeout` | waits for the keyboard, then types into the focused field (any language works) |
+| `key` | `name`: `back` (the navigation bar's back button) · `home` · `enter` | |
+| `dump` · `source` | | element tree (`type` · `label` · `identifier` · `value` · `frame` · `children`) |
+| `screenshot` | | PNG base64 |
+| `quit` | | ends the test and releases the XCTest session |
+
+A find matches elements whose label, identifier, value, placeholder or title equals `text` (or, with `exact:false`,
+contains it ignoring case), and takes the **innermost** one whose centre is on screen. To drive an app another app
+launched, send `app` first — searching while holding a stale process after the app was relaunched from outside makes
+the first snapshot take seconds.
+
+## Lending simulators to a server — `tapify serve`
+
+A Mac can lend its simulators to a server that people use from a browser. The server is not part of this repository. The Mac dials
+out, so it opens no port.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/serve-dark.svg">
+    <img src="assets/serve-light.svg" alt="A Mac keeps two WebSockets to the server; video and touch go straight to the browser when a direct path exists" width="860">
+  </picture>
+</p>
+
+```sh
+tapify serve --config agent.json   # default: ~/.config/aiqa/agent.json
+```
+
+```json
+{"id": "mac-01", "tokenFile": "/path/to/token", "master": "https://server", "devices": ["<udid>"]}
+```
+
+A viewer can also connect to the Mac directly. The server passes the browser's WebRTC offer down the existing link, the
+Mac answers, and frames and touches then travel over a data channel without going through the server. The Mac opens no
+listening TCP port. The public address is found with STUN; set `"stun": "host:port"` to use your own. If no direct path
+exists, the viewer keeps using the server link.
+
+* **The link does not lose or repeat input.** Two WebSockets carry one session. Commands and
+  answers are numbered, sent on both, and kept until acknowledged; a number seen before is ignored.
+  When both sockets are gone the session waits and goes on from the same place.
+* **Video leaves a bad socket.** H.264 goes to one healthy socket. What does not fit is dropped and
+  replaced by a key frame, so the picture is never old.
+* **Touch and screen need no helper.** Frames come from the simulator's own frame buffer and touch
+  goes to its HID service, both inside this process. Needs Xcode 27 or later, which ignores the
+  older Indigo messages.
+* ASCII is typed on the keyboard; other text is pasted, and iOS may ask to allow that.
+
+Measured on one Mac with a proxy that breaks sockets, while swiping (2026-12-21). "Longest gap" is
+the longest time without a new frame; no command failed in any row.
+
+| | Longest gap |
+| --- | --- |
+| Nothing broken | 126 ms |
+| One socket cut | 71 ms |
+| One socket frozen, not closed | 1.7 s |
+| Both cut | 234 ms |
+| No network for 3 s | 4.8 s |
+
+36 characters typed while a random socket was cut every 350 ms arrived once each, in order.
+
+## iOS measurements
+
+### Simulator
+
+`tapify --udid <simulator> --rounds N bench` runs the same scenario (Settings: enter and leave General and
+Accessibility, read the tree, type into search and close it) on the same simulator through Appium and through tapify.
+The Appium side makes the plain WebDriver calls a runner would make — `-ios predicate string`
+(`label|name|value == …` + `visible == 1`) re-sent every 250ms, then click, `/back`, `/source`, `element/active` +
+`value` — with the driver's default settings. Each round relaunches Settings and lets it settle for 4s, then both sides look at the first screen once before
+the clock starts; that reset is not timed. Session start is measured cold on both sides (agent / WebDriverAgent not
+running, already built). The simulator and the phone below were set to
+Korean; the step names are translated here (see `TAPIFY_BENCH_LABELS` in `cli/src/ios/bench.rs`).
+
+2026-12-17, Apple M3 Pro, Xcode 27.2, iPhone 17 Pro simulator iOS 26.2, Appium 3.9.1 + XCUITest 12.22.8 (Appium 4
+would not start on this Mac's Node 22.21), 10-round per-step medians (ms):
+
+| Step | Appium | tapify | Ratio |
+|---|---:|---:|---:|
+| tapOn General | 1,550.1 | 224.5 | 6.9x |
+| assert About | 239.2 | 438.1 | 0.5x |
+| back | 1,515.5 | 168.3 | 9.0x |
+| tapOn Accessibility | 1,050.9 | 375.4 | 2.8x |
+| assert Display & Text Size | 260.3 | 916.0 | 0.3x |
+| back | 1,514.0 | 172.6 | 8.8x |
+| source | 667.2 | 174.5 | 3.8x |
+| tapOn Search (SearchField) | 1,825.2 | 508.9 | 3.6x |
+| type wifi | 589.8 | 816.0 | 0.7x |
+| tapOn Close | 1,648.7 | 845.1 | 2.0x |
+| assert General | 150.0 | 169.3 | 0.9x |
+| **scenario total** | **11,011.1** | **4,808.7** | **2.3x** |
+| cold session start + app | 8,833.3 | 5,682.4 | 1.6x |
+
+Two 5-round runs the same day gave 2.2x and 1.9x (the second before `tapOn`'s position check was relaxed to 4pt).
+
+**Re-checked after the real-device change** (floating-bar avoidance, `swipe`, the device listener) on a busy Mac,
+alternating the previous and the new agent, 3 rounds each, so both saw the same load:
+
+| Pass (load average) | previous agent | new agent |
+|---|---:|---:|
+| 1 (20–32) | 1.8x | — failed: "assert About: not visible" |
+| 2 (6–8) | 2.1x | 2.1x |
+
+At the lower load the two are equal (5,077 vs 5,210ms against Appium's ~10.6s), so the change costs nothing on the
+simulator; 2.1x rather than 2.3x is the busier machine. The failure in pass 1 is the tap on General not opening the
+screen under heavy load — most likely the late row insertion described above landing after the position check; it is
+not specific to the new code (the old agent hit it in its first runs too), but the position check does not fully
+cover a very slow simulator.
+
+- Appium's tap holds on until the screen transition ends, so in tapify that time moves into the next check (why
+  checks read 0.3–0.9x). Hence **compare totals.** As tap + check pairs, only the Accessibility screen is a little
+  over 1.1x; that screen fills in its content almost a second late, which the app decides.
+- **Session start is not 2x.** Most of it is `xcodebuild test-without-building` launching the test runner (4–6s), and
+  Appium launches WebDriverAgent the same way. Cutting it means opening a session with testmanagerd without xcodebuild
+  (idb's approach), not done yet. With the agent left running, the next session is one connect.
+
+### Real device
+
+**Appium cannot be used on the device.** Appium (XCUITest driver 12) finds devices through usbmuxd, and an iOS 17+
+phone paired over Wi-Fi is not there ("Unknown device"); making it visible takes Appium's tunnel script, which runs as
+root. So the comparison on a device is against **WebDriverAgent itself** — the server Appium drives, built from the
+Appium install's own copy, signed with the same team, and called directly over the same tunnel as the agent
+(`--wda <appium-webdriveragent folder>`). Dropping Appium's hop makes the other side faster: **the comparison favours
+the competitor.** The calls are the ones Appium sends to WebDriverAgent (`predicate string` find, click, `/source`,
+`element/active` + `value`; `back` does what Appium's nativeBack does: the navigation bar's "Back" button, else its
+first button).
+
+On the phone, General sits at the bottom, under the floating search bar's reach, and **WebDriverAgent's click misses
+it** (a 1-round run stopped at "assert About"). tapify steps around it on its own, but both sides have to finish the
+same steps for the times to compare, so the device scenario alone opens with one shared swipe (250pt up).
+
+2026-12-17, iPhone 15 Pro (iOS 27, Wi-Fi CoreDevice tunnel), Apple M3 Pro, Xcode 27.2, WebDriverAgent 16.17.7 (the
+copy bundled with appium-xcuitest-driver 12.22.8), 10-round per-step medians (ms):
+
+| Step | WebDriverAgent | tapify | Ratio |
+|---|---:|---:|---:|
+| swipe up | 2,990.2 | 681.9 | 4.4x |
+| tapOn General | 1,458.4 | 1,809.3 | 0.8x |
+| assert About | 273.8 | 316.8 | 0.9x |
+| back | 1,619.8 | 291.0 | 5.6x |
+| tapOn Accessibility | 1,399.2 | 572.0 | 2.4x |
+| assert Display & Text Size | 583.3 | 510.4 | 1.1x |
+| back | 2,201.0 | 370.7 | 5.9x |
+| source | 2,490.7 | 372.4 | 6.7x |
+| tapOn Search (SearchField) | 1,417.6 | 560.4 | 2.5x |
+| type wifi | 948.5 | 511.7 | 1.9x |
+| tapOn Close | 1,344.6 | 531.5 | 2.5x |
+| assert General | 345.5 | 253.1 | 1.4x |
+| **scenario total** | **17,072.7** | **6,781.3** | **2.5x** |
+| cold session start + app | 4,543.1 | 7,080.4 | **0.6x** |
+
+A 1-round run the same day also gave 2.5x.
+
+- **Only "tapOn General" is slower in tapify** (0.8x). Right after the swipe the list is still decelerating, so it waits
+  until two snapshots in a row agree, and if the list stopped with General still near the search bar it drags once
+  more. WebDriverAgent taps the spot even while it moves.
+- **Session start is slower (0.6x), but that run was not a fair comparison.** The WebDriverAgent lane had an
+  untimed first launch (which installs the runner on the phone) and started its clock with Settings already in front;
+  the tapify lane's timed start included installing the freshly built agent over Wi-Fi and `activate` launching
+  Settings (XCTest's `activate` also waits for the app to go idle). The bench now gives both lanes the same untimed
+  first launch and relaunches Settings before each timed start, and the agent skips `activate` when the app is already
+  in front. Not re-measured on the device yet. (The first suspect, connect attempts across the tunnel hanging, is ruled
+  out: a closed port across the tunnel is refused in 0.01s.)
+
+## Not there yet on iOS
+
+- **Device session start** needs re-measuring under the fair conditions above. The simulator's session-start row was
+  also measured before that change.
+- Scrolling to find an element off screen, long press, handling alerts.
+- Launching the runner without `xcodebuild` (the way to cut session start).
+
+# License
+
+[MIT](LICENSE)

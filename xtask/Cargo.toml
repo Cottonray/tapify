@@ -1,0 +1,6 @@
+[package]
+name = "xtask"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "Builds the Android agent with the NDK's linker (cargo xtask agent)"

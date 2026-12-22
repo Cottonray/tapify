@@ -1,0 +1,15 @@
+[package]
+name = "tapify-agent"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "On-device agent: loaded by the boot dex inside app_process, drives UiAutomation over JNI"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+jni-sys = "0.4.1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+regex = "1.13.1"

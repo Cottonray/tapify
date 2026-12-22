@@ -1,0 +1,6 @@
+[package]
+name = "dexgen"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "Writes the one-class dex that boots the Rust agent inside app_process"

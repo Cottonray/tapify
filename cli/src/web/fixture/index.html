@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>tapify bench — home</title>
+<style>
+  body { font: 15px system-ui, sans-serif; margin: 24px; }
+  section[hidden] { display: none; }
+  table { border-collapse: collapse; } td { padding: 2px 8px; border-bottom: 1px solid #ddd; }
+  #done { color: #186a3b; font-weight: 600; }
+</style>
+<header><h1>Demo Bank</h1></header>
+<nav>
+  <a href="/accounts">Accounts</a>
+  <button id="open" type="button" onclick="document.getElementById('send').hidden = false">Transfer</button>
+</nav>
+<main>
+  <section id="send" hidden>
+    <h2>New transfer</h2>
+    <form id="form">
+      <label>Recipient <input id="to" placeholder="Name"></label>
+      <label>Amount <input id="amount" inputmode="numeric" placeholder="USD"></label>
+      <label>Memo <textarea id="memo" aria-label="Memo"></textarea></label>
+      <button type="submit">Send</button>
+    </form>
+    <p id="done"></p>
+  </section>
+  <h2>Recent activity</h2>
+  <table id="recent"></table>
+</main>
+<script>
+  const t = document.getElementById("recent");
+  for (let i = 1; i <= 150; i++) {
+    const r = t.insertRow();
+    r.insertCell().textContent = "2026-12-" + String(1 + (i % 28)).padStart(2, "0");
+    r.insertCell().textContent = ["Groceries", "Cafe", "Transit", "Salary", "Phone"][i % 5] + " " + i;
+    r.insertCell().textContent = "$" + (i * 1370).toLocaleString("en-US");
+  }
+  document.getElementById("form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const to = document.getElementById("to").value, amount = document.getElementById("amount").value;
+    // A little work before the answer shows, as a real app would do.
+    setTimeout(() => { document.getElementById("done").textContent = `Transfer complete: $${amount} to ${to}`; }, 30);
+  });
+</script>
+</html>

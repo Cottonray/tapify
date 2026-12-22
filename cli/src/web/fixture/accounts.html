@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>tapify bench — accounts</title>
+<style>body { font: 15px system-ui, sans-serif; margin: 24px; } td { padding: 2px 8px; }</style>
+<header><a href="/">Home</a></header>
+<main>
+  <h1>Checking account</h1>
+  <p>Balance <strong>$1,234,567</strong></p>
+  <h2>Transactions</h2>
+  <ul id="rows"></ul>
+</main>
+<script>
+  const ul = document.getElementById("rows");
+  for (let i = 1; i <= 300; i++) {
+    const li = document.createElement("li");
+    li.innerHTML = `<span>2026-11-${String(1 + (i % 30)).padStart(2, "0")}</span> <b>Entry ${i}</b> <em>$${(i * 990).toLocaleString("en-US")}</em>`;
+    ul.appendChild(li);
+  }
+</script>
+</html>

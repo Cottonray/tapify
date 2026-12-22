@@ -1,0 +1,14 @@
+[workspace]
+resolver = "3"
+members = ["dexgen", "agent", "cli", "xtask"]
+# The agent only builds for Android (`cargo xtask agent`).
+default-members = ["dexgen", "cli", "xtask"]
+
+[workspace.package]
+edition = "2024"
+publish = false
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

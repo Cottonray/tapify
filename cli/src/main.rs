@@ -1,0 +1,153 @@
+//! `tapify` — one driver for Android, iOS and the web, without Appium or Playwright.
+//!
+//! ```text
+//! tapify --serial emulator-5560 start [--agent path/to/libtapify_agent.so]
+//! tapify --serial emulator-5560 call '{"op":"tapOn","text":"Network & internet"}'
+//! tapify --serial emulator-5560 stdio     # one JSON op per line in, one answer per line out
+//! tapify --serial emulator-5560 stop
+//! tapify --serial emulator-5560 bench [--appium http://127.0.0.1:4723] [--rounds 5]
+//!
+//! tapify --udid <simulator or device> start [--app com.apple.Preferences]
+//! tapify --udid <simulator> call '{"op":"tapOn","text":"General"}'
+//! tapify --udid <simulator> stdio          # one JSON op per line in, one answer per line out
+//! tapify --udid <simulator> stop
+//! tapify --udid <simulator> bench [--appium http://127.0.0.1:4723] [--rounds 5]
+//!
+//! tapify serve --config agent.json         # lend this Mac's simulators to a server
+//!
+//! tapify --web [--chrome <path>] [--headed] [--viewport 1100x720] run steps.json
+//! tapify --web stdio                       # one JSON op per line in, one answer per line out
+//! tapify --web bench --playwright <dir with node_modules/playwright> [--rounds 5]
+//! ```
+
+mod bench;
+mod device;
+mod ios;
+#[cfg(target_os = "macos")]
+mod serve;
+mod web;
+
+use anyhow::{bail, Result};
+use std::path::PathBuf;
+
+fn main() -> Result<()> {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let web = flag(&mut args, "--web");
+    let headed = flag(&mut args, "--headed");
+    let udid = take(&mut args, "--udid");
+    let serial = take(&mut args, "--serial");
+    let agent = take(&mut args, "--agent");
+    let app = take(&mut args, "--app");
+    let chrome = take(&mut args, "--chrome").map(PathBuf::from);
+    let viewport = take(&mut args, "--viewport");
+    let playwright = take(&mut args, "--playwright");
+    let appium = take(&mut args, "--appium").unwrap_or_else(|| "http://127.0.0.1:4723".into());
+    let wda = take(&mut args, "--wda").map(PathBuf::from);
+    let rounds: usize = take(&mut args, "--rounds").map(|r| r.parse()).transpose()?.unwrap_or(5);
+
+    #[cfg(target_os = "macos")]
+    if args.first().is_some_and(|a| a == "serve") {
+        return serve::run(take(&mut args, "--config").map(PathBuf::from));
+    }
+    if let Some(udid) = udid {
+        let ios = ios::Ios::new(udid)?;
+        match args.first().map(String::as_str) {
+            Some("start") => {
+                let mut a = ios.start()?;
+                if let Some(app) = app {
+                    a.call(&serde_json::json!({"op": "launch", "bundleId": app}))?;
+                }
+                println!("agent ready on {}", ios.udid);
+            }
+            Some("stop") => ios.stop()?,
+            Some("call") => {
+                let req: serde_json::Value = serde_json::from_str(args.get(1).map(String::as_str).unwrap_or("{}"))?;
+                let mut a = ios.start()?;
+                println!("{}", serde_json::to_string_pretty(&a.call(&req)?)?);
+            }
+            // The agent stays up afterwards: starting it again takes seconds.
+            Some("stdio") => {
+                let mut a = ios.start()?;
+                device::serve_lines(|req| a.call(req))?;
+            }
+            Some("bench") => ios::bench::run(&ios, &appium, wda.as_deref(), rounds)?,
+            _ => bail!("usage: tapify --udid <simulator or device> start [--app <bundle id>]|stop|call <json>|stdio|bench"),
+        }
+        return Ok(());
+    }
+    if web {
+        let viewport = match viewport.as_deref().unwrap_or("1280x720").split_once('x') {
+            Some((w, h)) => (w.parse()?, h.parse()?),
+            None => bail!("--viewport is WIDTHxHEIGHT"),
+        };
+        let opts = web::Options { chrome, headed, viewport };
+        return match args.first().map(String::as_str) {
+            Some("run") => web::run(&opts, args.get(1).map(String::as_str).unwrap_or("-")),
+            Some("stdio") => web::stdio(&opts),
+            Some("bench") => {
+                let Some(dir) = playwright else { bail!("bench needs --playwright <dir that has node_modules/playwright>") };
+                web::bench::run(&opts, rounds, std::path::Path::new(&dir))
+            }
+            _ => bail!("usage: tapify --web run <file|->|stdio|bench"),
+        };
+    }
+
+    let dev = device::Device::new(serial)?;
+    match args.first().map(String::as_str) {
+        Some("start") => {
+            let so = agent.map(PathBuf::from).map_or_else(|| default_agent(&dev.abi()?), Ok)?;
+            dev.install(&so)?;
+            dev.start()?;
+            println!("agent ready on {}", dev.serial);
+        }
+        Some("stop") => dev.stop()?,
+        Some("call") => {
+            let req: serde_json::Value = serde_json::from_str(args.get(1).map(String::as_str).unwrap_or("{}"))?;
+            let mut a = dev.start()?;
+            println!("{}", serde_json::to_string_pretty(&dev.handle(&mut a, &req)?)?);
+        }
+        Some("stdio") => {
+            let so = agent.map(PathBuf::from).map_or_else(|| default_agent(&dev.abi()?), Ok)?;
+            // A leftover agent may be an older build; always run the one that matches this binary.
+            dev.stop()?;
+            dev.install(&so)?;
+            dev.stdio(dev.start()?)?;
+        }
+        Some("bench") => bench::run(&dev, &appium, rounds)?,
+        _ => bail!("usage: tapify --serial <id> start|stop|call <json>|stdio|bench, or tapify --web …"),
+    }
+    Ok(())
+}
+
+fn flag(args: &mut Vec<String>, name: &str) -> bool {
+    let i = args.iter().position(|a| a == name);
+    i.map(|i| args.remove(i)).is_some()
+}
+
+fn take(args: &mut Vec<String>, flag: &str) -> Option<String> {
+    let i = args.iter().position(|a| a == flag)?;
+    args.remove(i);
+    (i < args.len()).then(|| args.remove(i))
+}
+
+/// The agent for the device's ABI: `agent/<abi>/` next to the executable (how it ships),
+/// else what `cargo xtask agent` built in this checkout.
+fn default_agent(abi: &str) -> Result<PathBuf> {
+    let triple = match abi {
+        "arm64-v8a" => "aarch64-linux-android",
+        "x86_64" => "x86_64-linux-android",
+        other => bail!("no agent build for ABI {other}"),
+    };
+    let shipped = std::env::current_exe()?.with_file_name("agent").join(abi).join("libtapify_agent.so");
+    if shipped.exists() {
+        return Ok(shipped);
+    }
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../target")
+        .join(triple)
+        .join("release/libtapify_agent.so");
+    if !p.exists() {
+        bail!("{} is missing — run `cargo xtask agent` first", p.display());
+    }
+    Ok(p)
+}
