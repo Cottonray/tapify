@@ -1,6 +1,6 @@
 [package]
 name = "tapify"
-version = "0.2.0"
+version = "0.3.0"
 edition.workspace = true
 publish.workspace = true
 description = "Drives Android, iOS, Chrome and desktop apps; benchmarks against Appium, Playwright and agent-desktop"
@@ -16,6 +16,7 @@ tungstenite = "0.29.0"
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 base64 = "0.22"
+tungstenite = { version = "0.29.0", features = ["native-tls"] }
 
 # `--desktop`, and `tapify serve`: the simulator's screen and touch, straight from Apple's frameworks.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -29,13 +30,12 @@ libc = "0.2"
 objc2 = { version = "0.6", features = ["disable-encoding-assertions"] }
 str0m = { version = "0.26.0", default-features = false, features = ["rust-crypto"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSError", "NSGeometry", "NSString", "NSUUID", "objc2-core-foundation"] }
-tungstenite = { version = "0.29.0", features = ["native-tls"] }
 
 # `tapify --desktop` on Windows: UI Automation and window messages.
 [target.'cfg(windows)'.dependencies]
 png = "0.18"
 windows = { version = "0.62.2", features = [
-  "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_System_Variant",
+  "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Networking_WinSock", "Win32_Storage_Xps", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_System_Variant",
   "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }
 

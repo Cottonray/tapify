@@ -43,6 +43,9 @@ impl Rect {
     fn center(self) -> (i32, i32) {
         ((self.left + self.right) / 2, (self.top + self.bottom) / 2)
     }
+    fn json(self) -> Value {
+        json!({ "left": self.left, "top": self.top, "right": self.right, "bottom": self.bottom })
+    }
     fn area(self) -> i64 {
         if self.is_empty() { 0 } else { (self.right - self.left) as i64 * (self.bottom - self.top) as i64 }
     }
@@ -75,11 +78,10 @@ struct Node<E> {
 
 impl<E> Node<E> {
     fn json(&self) -> Value {
-        let b = self.bounds;
         let mut v = json!({
             "role": self.role, "text": self.text, "id": self.id, "desc": self.desc, "value": self.value,
             "clickable": self.clickable, "enabled": self.enabled,
-            "bounds": { "left": b.left, "top": b.top, "right": b.right, "bottom": b.bottom },
+            "bounds": self.bounds.json(),
         });
         for (key, on) in [("focused", self.focused), ("selected", self.selected)] {
             if on {
@@ -375,7 +377,13 @@ impl Desktop {
             }
             "find" => {
                 let q = Query::new(r)?;
-                Ok(self.wait(timeout(0), |t| q.pick(t))?.map_or(Value::Null, |(t, i)| t[i].json()))
+                // With `field`, the one `fill` would write to.
+                let pick = |t: &[Node<El>]| if r["field"] == true { q.field(t) } else { q.pick(t) };
+                Ok(self.wait(timeout(0), pick)?.map_or(Value::Null, |(t, i)| {
+                    let mut v = t[i].json();
+                    v["window"] = root(&t, i).bounds.json();
+                    v
+                }))
             }
             "assert" => {
                 let mut q = Query::new(r)?;
@@ -485,7 +493,16 @@ impl Desktop {
                 Ok(q.pick(&t).map_or(Value::Null, |i| t[i].json()))
             }
             "window" => self.os.window(self.pid()?, r),
-            "screenshot" => Ok(json!({ "png": self.os.screenshot(self.pid()?)? })),
+            "screenshot" => {
+                // Naming an element shows the window it is in; the front one when it is gone.
+                if let Ok(q) = Query::new(r)
+                    && let Some((t, i)) = self.wait(timeout(0), |t| q.pick(t))?
+                {
+                    self.os.only = self.os.window_id(root(&t, i)).or(self.os.only);
+                }
+                let (png, b) = self.os.screenshot(self.pid()?, r["width"].as_u64().map(|w| w as u32))?;
+                Ok(json!({ "png": png, "bounds": b.json() }))
+            }
             other => bail!("unknown op {other}"),
         }
     }

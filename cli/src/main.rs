@@ -13,7 +13,7 @@
 //! tapify --udid <simulator> stop
 //! tapify --udid <simulator> bench [--appium http://127.0.0.1:4723] [--rounds 5]
 //!
-//! tapify serve --config agent.json         # lend this Mac's simulators to a server
+//! tapify serve --config agent.json         # lend simulators and desktop apps to a server
 //!
 //! tapify --desktop apps | permissions      # macOS and Windows
 //! tapify --desktop --app TextEdit call '{"op":"dump"}'
@@ -29,7 +29,7 @@ mod bench;
 mod desktop;
 mod device;
 mod ios;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod serve;
 mod web;
 
@@ -42,7 +42,7 @@ tapify --udid <ios device>     start [--app <bundle id>] | stop | call <json> | 
 tapify --web                   run <file | -> | stdio | bench --playwright <dir>
 tapify --desktop               apps | permissions
 tapify --desktop --app <name>  run <file | -> | stdio | call <json> | bench --agent-desktop <path>
-tapify serve [--config agent.json]   (macOS)
+tapify serve [--config agent.json]   (macOS and Windows)
 
 https://github.com/Cottonray/tapify";
 
@@ -81,7 +81,7 @@ fn main() -> Result<()> {
     let wda = take(&mut args, "--wda").map(PathBuf::from);
     let rounds: usize = take(&mut args, "--rounds").map(|r| r.parse()).transpose()?.unwrap_or(5);
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     if args.first().is_some_and(|a| a == "serve") {
         return serve::run(take(&mut args, "--config").map(PathBuf::from));
     }

@@ -701,19 +701,34 @@ impl Os {
     }
 
     /// The app's front window as PNG, also when others cover it or it is minimized.
-    pub fn screenshot(&self, pid: u32) -> Result<String> {
+    /// Also says where the window is. `width` is the most pixels it may be wide.
+    pub fn window_id(&self, window: &Node<El>) -> Option<u32> {
+        window_number(window.el.as_ref()?).ok()
+    }
+
+    pub fn screenshot(&self, pid: u32, width: Option<u32>) -> Result<(String, Rect)> {
         if !CGPreflightScreenCaptureAccess() {
             bail!("no screen recording permission: System Settings > Privacy & Security > Screen Recording");
         }
-        let id = window_number(self.windows_of(pid)?.first().ok_or_else(|| anyhow!("the app has no window"))?)?;
+        let window = self.windows_of(pid)?.into_iter().next().ok_or_else(|| anyhow!("the app has no window"))?;
+        let id = window_number(&window)?;
+        let bounds = self.attrs(&window).ok_or_else(|| anyhow!("the window is gone"))?.bounds();
         let file = std::env::temp_dir().join(format!("tapify-{}-{id}.png", std::process::id()));
         let done = Command::new("/usr/sbin/screencapture").args(["-x", "-o", "-t", "png", "-l", &id.to_string()]).arg(&file).status();
-        let png = std::fs::read(&file);
+        let mut png = std::fs::read(&file);
+        // A PNG keeps its width at byte 16.
+        let wide = |png: &[u8]| png.get(16..20).map_or(0, |b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+        if let Some(w) = width.filter(|w| png.as_ref().is_ok_and(|p| wide(p) > *w)) {
+            let scaled = Command::new("/usr/bin/sips").args(["--resampleWidth", &w.to_string()]).arg(&file).stdout(std::process::Stdio::null()).status();
+            if scaled.is_ok_and(|s| s.success()) {
+                png = std::fs::read(&file);
+            }
+        }
         std::fs::remove_file(&file).ok();
         if !done?.success() {
             bail!("screencapture failed");
         }
-        Ok(base64::engine::general_purpose::STANDARD.encode(png.context("screencapture wrote nothing")?))
+        Ok((base64::engine::general_purpose::STANDARD.encode(png.context("screencapture wrote nothing")?), bounds))
     }
 }
 

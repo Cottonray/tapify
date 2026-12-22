@@ -644,7 +644,12 @@ let first = out.len();
     }
 
     /// The app's front window as PNG, drawn by the app itself, so also when others cover it.
-    pub fn screenshot(&self, pid: u32) -> Result<String> {
+    /// Also says where the window is. `width` is the most pixels it may be wide.
+    pub fn window_id(&self, window: &Node<El>) -> Option<u32> {
+        handle(window).map(number)
+    }
+
+    pub fn screenshot(&self, pid: u32, width: Option<u32>) -> Result<(String, Rect)> {
         let window = *self.windows_of(pid).first().ok_or_else(|| anyhow!("the app has no window"))?;
         let b = bounds(window);
         let (w, h) = (b.right - b.left, b.bottom - b.top);
@@ -680,12 +685,22 @@ let first = out.len();
         if !drawn {
             bail!("the window could not be drawn");
         }
-        let rgb: Vec<u8> = px.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
+        // Shrunk by a whole number, each pixel the average of those it stands for.
+        let (w, h) = (w as usize, h as usize);
+        let n = width.map_or(1, |most| w.div_ceil(most.max(1) as usize)).min(h);
+        let (wide, high) = (w / n, h / n);
+        let mut rgb = Vec::with_capacity(wide * high * 3);
+        for (y, x) in (0..high).flat_map(|y| (0..wide).map(move |x| (y, x))) {
+            for c in [2, 1, 0] {
+                let sum: usize = (0..n).flat_map(|dy| (0..n).map(move |dx| (dy, dx))).map(|(dy, dx)| px[((y * n + dy) * w + x * n + dx) * 4 + c] as usize).sum();
+                rgb.push((sum / (n * n)) as u8);
+            }
+        }
         let mut out = Vec::new();
-        let mut png = png::Encoder::new(&mut out, w as u32, h as u32);
+        let mut png = png::Encoder::new(&mut out, wide as u32, high as u32);
         png.set_color(png::ColorType::Rgb);
         png.write_header()?.write_image_data(&rgb)?;
-        Ok(base64::engine::general_purpose::STANDARD.encode(out))
+        Ok((base64::engine::general_purpose::STANDARD.encode(out), b))
     }
 }
 
@@ -733,7 +748,12 @@ fn walk(e: IUIAutomationElement, parent: Option<usize>, depth: usize, clip: Rect
     out.push(Node {
         text: s(unsafe { e.CachedName() }),
         desc: s(unsafe { e.CachedHelpText() }),
-        id: s(unsafe { e.CachedAutomationId() }),
+        // A control without a name of its own goes by its window handle, which is another number every time.
+        id: {
+            let id = s(unsafe { e.CachedAutomationId() });
+            let handle = unsafe { e.CachedNativeWindowHandle() }.map_or(0, |h| h.0 as isize);
+            if handle != 0 && id == handle.to_string() { String::new() } else { id }
+        },
         value,
         bounds,
         shown,

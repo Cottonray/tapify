@@ -3,7 +3,8 @@
 //! CoreSimulator hands out the framebuffer as an IOSurface. It is private and looked up at run
 //! time, so a missing piece is an error on this device, not a tool that will not start.
 
-use super::video::{Codec, Encoder, Sink};
+use super::link::Codec;
+use super::video::{Encoder, Sink};
 use anyhow::{anyhow, bail, Result};
 use block2::{ManualBlockEncoding, RcBlock};
 use objc2::rc::{autoreleasepool, Retained};

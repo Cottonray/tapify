@@ -6,14 +6,12 @@
 //! A tap is never lost and never tapped twice. Video is not queued: it takes one healthy lane, and
 //! what does not fit is dropped and replaced by a key frame.
 
-use super::video::{Codec, Packet};
+use super::net;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::os::fd::AsRawFd;
-use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tungstenite::protocol::WebSocketConfig;
@@ -30,6 +28,21 @@ const CONNECT: Duration = Duration::from_secs(5);
 /// Unsent video on a lane. More would only be old pictures arriving late.
 const VIDEO_BACKLOG: usize = 256 * 1024;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(windows, allow(dead_code))] // a PC sends no video
+pub enum Codec {
+    H264,
+    Jpeg,
+}
+
+/// One packet of video ready for the wire.
+pub struct Packet {
+    pub codec: Codec,
+    /// A viewer can start here.
+    pub key: bool,
+    pub data: Vec<u8>,
+}
+
 pub enum Event {
     Message(Value),
     /// The master started over and knows nothing: forget what it had asked for.
@@ -43,7 +56,7 @@ struct Lane {
     queue: VecDeque<(Message, usize)>,
     video: usize,
     heard: Option<Instant>,
-    wake: Option<UnixStream>,
+    wake: Option<net::Wake>,
 }
 
 impl Lane {
@@ -177,7 +190,7 @@ impl Link {
             id,
             token,
             url: format!("{url}/aiqa/studio/agent"),
-            session: objc2_foundation::NSUUID::new().UUIDString().to_string(),
+            session: unique(),
             state: Mutex::new(State {
                 epoch: String::new(),
                 sent: 0,
@@ -216,11 +229,13 @@ impl Link {
         }
     }
 
+    #[cfg_attr(windows, allow(dead_code))]
     pub fn video(&self, device: usize, packet: &Packet) {
         self.state().video(device, packet);
     }
 
     /// How long nothing has come from the master.
+    #[cfg_attr(windows, allow(dead_code))]
     pub fn silence(&self) -> Duration {
         self.state().heard.elapsed()
     }
@@ -286,9 +301,7 @@ impl Link {
             tcp.set_read_timeout(Some(CONNECT))?;
             tcp.set_write_timeout(Some(CONNECT))?;
             // Congestion has to show here, where frames can still be dropped, not in the kernel.
-            let size: libc::c_int = 128 * 1024;
-            // SAFETY: a c_int option on a socket we own.
-            unsafe { libc::setsockopt(tcp.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDBUF, (&raw const size).cast(), 4) };
+            net::send_buffer(&tcp, 128 * 1024);
             // No write buffer: tungstenite would hold small messages back until a flush.
             let config = WebSocketConfig::default().write_buffer_size(0);
             let (ws, _) = tungstenite::client_tls_with_config(self.url.as_str(), tcp, Some(config), None)
@@ -322,8 +335,8 @@ impl Link {
             _ => return Err(anyhow!("unknown stream").into()),
         };
         tcp.set_nonblocking(true)?;
-        let fd = tcp.as_raw_fd();
-        let (mut wake, waker) = UnixStream::pair()?;
+        let tcp = tcp.try_clone()?;
+        let (mut wake, waker) = net::pair()?;
         wake.set_nonblocking(true)?;
         waker.set_nonblocking(true)?;
         {
@@ -379,14 +392,8 @@ impl Link {
                 }
             }
 
-            let mut fds = [
-                libc::pollfd { fd, events: libc::POLLIN | if blocked { libc::POLLOUT } else { 0 }, revents: 0 },
-                libc::pollfd { fd: wake.as_raw_fd(), events: if blocked { 0 } else { libc::POLLIN }, revents: 0 },
-            ];
-            let timeout = HEARTBEAT.saturating_sub(beat.elapsed()).as_millis().max(1) as libc::c_int;
-            // SAFETY: two valid pollfds.
-            unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
-            if fds[1].revents != 0 {
+            let timeout = HEARTBEAT.saturating_sub(beat.elapsed()).max(Duration::from_millis(1));
+            if net::wait(&tcp, blocked, &wake, timeout) {
                 while wake.read(&mut [0; 64]).is_ok_and(|n| n > 0) {}
             }
 
@@ -436,6 +443,12 @@ impl Link {
         }
         Ok(Some(json!({"a": self.state().received}).to_string()))
     }
+}
+
+/// A name for this run of the agent, so that the master can tell it from the one before.
+fn unique() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    [0, 1].map(|n| format!("{:016x}", RandomState::new().hash_one((n, std::process::id(), Instant::now())))).concat()
 }
 
 /// False when the socket is full. tungstenite keeps the message; `flush` carries on.
@@ -488,8 +501,8 @@ mod tests {
         assert_eq!((s.sent, s.received, s.outbox.len()), (1, 0, 1));
     }
 
-    fn connected() -> (Lane, UnixStream) {
-        let (keep, wake) = UnixStream::pair().unwrap();
+    fn connected() -> (Lane, net::Wake) {
+        let (keep, wake) = net::pair().unwrap();
         (Lane { wake: Some(wake), heard: Some(Instant::now()), ..Lane::default() }, keep)
     }
 

@@ -4,24 +4,12 @@
 //! then Annex-B data. JPEG is for browsers without WebCodecs (plain-HTTP intranets) and is
 //! sent as it is.
 
+use super::link::{Codec, Packet};
 use anyhow::{bail, Result};
 use std::ffi::c_void;
 use std::sync::Arc;
 use std::time::Instant;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Codec {
-    H264,
-    Jpeg,
-}
-
-/// One packet ready for the wire.
-pub struct Packet {
-    pub codec: Codec,
-    /// A viewer can start here.
-    pub key: bool,
-    pub data: Vec<u8>,
-}
 pub type Sink = Arc<dyn Fn(Packet) + Send + Sync>;
 
 const F_CONFIG: u8 = 1;

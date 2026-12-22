@@ -403,10 +403,10 @@ contains it ignoring case), and takes the **innermost** one whose centre is on s
 launched, send `app` first — searching while holding a stale process after the app was relaunched from outside makes
 the first snapshot take seconds.
 
-## Lending simulators to a server — `tapify serve`
+## Lending simulators and apps to a server — `tapify serve`
 
-A Mac can lend its simulators to a server that people use from a browser. The server is not part of this repository. The Mac dials
-out, so it opens no port.
+A Mac can lend its simulators, and a Mac or a Windows PC some of its apps, to a server that people use from a browser. The
+server is not part of this repository. The computer dials out, so it opens no port.
 
 <p align="center">
   <picture>
@@ -422,6 +422,18 @@ tapify serve --config agent.json   # default: ~/.config/aiqa/agent.json
 ```json
 {"id": "mac-01", "tokenFile": "/path/to/token", "master": "https://server", "devices": ["<udid>"]}
 ```
+
+`devices` are simulators. `desktop` lends apps, and only the ones listed: the name people see, and the path, bundle id
+or program name behind it.
+
+```json
+{"id": "pc-01", "tokenFile": "C:/tapify/token", "master": "https://server",
+ "desktop": {"name": "Test PC", "apps": {"Teller": "C:/Program Files/Teller/teller.exe"}}}
+```
+
+The server sends the ops of [Desktop apps](#desktop-apps), without those that look at other apps or move windows and focus.
+What it started is closed, unsaved work included, when the server starts over. On Windows, run it in the
+logged-on session.
 
 A viewer can also connect to the Mac directly. The server passes the browser's WebRTC offer down the existing link, the
 Mac answers, and frames and touches then travel over a data channel without going through the server. The Mac opens no
@@ -593,13 +605,13 @@ tapify --desktop --app TextEdit stdio        # one op per line in, one reply per
 | `attach` · `terminate` | `app` · `force` | |
 | `apps` · `windows` | | name, id, pid · id, title, bounds, `minimized` |
 | `dump` (`observe`) | `all` (also what is out of sight) | elements, each with a `ref` that holds until the next dump |
-| `find` · `assert` · `tapOn` · `fill` | `text` (+`exact`) · `id` · `role` · `ref`, `timeout`; `present` · `button`, `count` · `value` | as on the web |
+| `find` · `assert` · `tapOn` · `fill` | `text` (+`exact`) · `id` · `role` · `ref`, `timeout`; `present` · `button`, `count` · `value` | as on the web; `find` adds `window`, the bounds of the window it is in, and with `field: true` finds what `fill` would write to |
 | `tap` · `drag` | `x`, `y`, `button`, `count` · `x`, `y`, `toX`, `toY` | screen points |
 | `type` · `setText` · `key` | `text` · `text` · `key`, such as `Mod+S` | the field written to last, or the one with focus |
 | `select` · `menu` | target + `value` · `path`, such as `File > Save` | |
 | `scroll` · `scrollTo` | as on the web | |
 | `window` | `action`: `move` · `resize` · `minimize` · `restore` · `close` · `focus` | |
-| `screenshot` | | `png` (base64) of the window alone, also when covered |
+| `screenshot` | `width` (at most), target as `find` | `png` (base64) of the window alone, also when covered, and its `bounds`. With a target, the window that has it |
 
 Every op takes `window`, a title or an id, to keep to one window; given to `launch` or `attach` it holds for the ops after.
 

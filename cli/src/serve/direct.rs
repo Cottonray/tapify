@@ -7,7 +7,7 @@
 //! One ordered data channel. Text is JSON: actions in, replies out. A screen packet is cut into binary
 //! messages of `CHUNK` bytes; the first byte of each is 1 when more of the same packet follows.
 
-use super::video::Packet;
+use super::link::Packet;
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;

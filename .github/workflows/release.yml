@@ -26,8 +26,8 @@ jobs:
     strategy:
       matrix:
         include:
-          - { target: aarch64-apple-darwin, os: macos-15 }
-          - { target: x86_64-apple-darwin, os: macos-15 }
+          # Both on one machine: macOS runners are scarce, and a job that waits too long is cancelled.
+          - { target: aarch64-apple-darwin x86_64-apple-darwin, os: macos-15 }
           - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04 }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
           - { target: x86_64-pc-windows-msvc, os: windows-2025 }
@@ -45,20 +45,23 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -yq musl-tools
           echo "CC_$(echo ${{ matrix.target }} | tr - _)=musl-gcc" >> "$GITHUB_ENV"
       - run: cargo test --locked
-      - run: cargo build --release --locked -p tapify --target ${{ matrix.target }}
+      - run: for t in ${{ matrix.target }}; do cargo build --release --locked -p tapify --target $t; done
       - uses: actions/download-artifact@v4
         with: { name: android-agent, path: out/tapify/agent }
       - name: Pack
         run: |
           mkdir -p out/tapify
-          if [ "$RUNNER_OS" = Windows ]; then
-            cp target/${{ matrix.target }}/release/tapify.exe LICENSE out/tapify/
-            (cd out && 7z a ../tapify-${{ matrix.target }}.zip tapify)
-          else
-            cp target/${{ matrix.target }}/release/tapify LICENSE out/tapify/
-            cp -R ios out/tapify/
-            tar -czf tapify-${{ matrix.target }}.tar.gz -C out tapify
-          fi
+          cp LICENSE out/tapify/
+          for t in ${{ matrix.target }}; do
+            if [ "$RUNNER_OS" = Windows ]; then
+              cp target/$t/release/tapify.exe out/tapify/
+              (cd out && 7z a ../tapify-$t.zip tapify)
+            else
+              cp target/$t/release/tapify out/tapify/
+              cp -R ios out/tapify/
+              tar -czf tapify-$t.tar.gz -C out tapify
+            fi
+          done
       - uses: actions/upload-artifact@v4
         with: { name: "tapify-${{ matrix.target }}", path: "tapify-*.*" }
 
