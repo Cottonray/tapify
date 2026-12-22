@@ -11,3 +11,4 @@ One Rust driver for Android, iOS and the web, replacing Appium and Playwright.
 - Changes must keep `bench` at 2x or better on the scenario total: `tapify --serial <id> bench` against Appium, `tapify --udid <simulator> bench` against Appium XCUITest, `tapify --udid <device> bench --wda <dir>` against WebDriverAgent directly (Appium cannot see Wi-Fi devices), `tapify --web bench --playwright <dir>` against Playwright (see README.md). Report session-start numbers honestly even when they are not 2x.
 - Always pass `--serial`: the wrong phone may be plugged in.
 - Build: `cargo xtask agent` (needs NDK) then `cargo build --release -p tapify`. Test: `cargo test`.
+- To release, raise `version` in `cli/Cargo.toml`, commit, and push a matching tag (`v0.1.0`). GitHub Actions builds the binaries `install.sh` downloads.

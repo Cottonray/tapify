@@ -1,7 +1,7 @@
 # tapify — one Rust test driver for Android, iOS and the web
 
 A general-purpose driver that takes the place of both Appium and Playwright. Pick a target (`--serial` · `--web` ·
-`--udid`) and send the same JSON ops (`tapOn` · `find` · `setText` · `dump` …). It is all Rust and builds with `cargo`.
+`--udid`) and send the same JSON ops (`tapOn` · `find` · `setText` · `dump` …). It is all Rust.
 
 <p align="center">
   <picture>
@@ -19,6 +19,29 @@ A general-purpose driver that takes the place of both Appium and Playwright. Pic
 **The goal is to be at least 2x faster than Appium and Playwright.** `bench`, which runs the same scenario both ways,
 is the yardstick, and changes that drop below 2x do not go in. Android: [Measurements](#measurements), web:
 [Web measurements](#web-measurements), iOS: [iOS measurements](#ios-measurements).
+
+# Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Cottonray/tapify/main/install.sh | sh
+```
+
+Prebuilt for macOS and Linux (x86_64 and arm64), with the Android agent and the iOS runner included. The command goes to
+`~/.local/bin`; set `TAPIFY_INSTALL_DIR` to change that. No Rust is needed. What each target needs:
+
+| Target | Needs | First command |
+|---|---|---|
+| Web | Chrome | `echo '[{"op":"goto","url":"https://example.com"},{"op":"observe"}]' \| tapify --web run -` |
+| Android | `adb` | `tapify --serial emulator-5554 start` |
+| iOS | a Mac with Xcode | `tapify --udid <udid> start` |
+
+To build from source instead:
+
+```sh
+rustup target add aarch64-linux-android x86_64-linux-android
+cargo xtask agent      # the Android agent, both ABIs; NDK from ANDROID_NDK_HOME or $ANDROID_HOME/ndk
+cargo build --release -p tapify      # target/release/tapify
+```
 
 # One test API for every target
 
@@ -108,18 +131,14 @@ matches **the whole** string. Input goes in with `ACTION_SET_TEXT`, so any langu
 ## Usage
 
 ```bash
-rustup target add aarch64-linux-android x86_64-linux-android
-cargo xtask agent                      # both ABIs; NDK from ANDROID_NDK_HOME or $ANDROID_HOME/ndk
-cargo build --release -p tapify
-
 # One op per line in, one reply per line out (for a long-running runner). Starts the agent, and
 # stops it when input ends, so the device's UiAutomation slot is free again.
-target/release/tapify --serial emulator-5560 stdio
+tapify --serial emulator-5560 stdio
 
 # Always name the device, so nothing lands on a phone that happens to be plugged in
-target/release/tapify --serial emulator-5560 start
-target/release/tapify --serial emulator-5560 call '{"op":"tapOn","text":"Network & internet"}'
-target/release/tapify --serial emulator-5560 stop
+tapify --serial emulator-5560 start
+tapify --serial emulator-5560 call '{"op":"tapOn","text":"Network & internet"}'
+tapify --serial emulator-5560 stop
 ```
 
 | op | arguments | reply |
@@ -223,15 +242,13 @@ to an element that is visible, enabled, on screen (scrolled to the middle otherw
 ## Usage
 
 ```bash
-cargo build --release -p tapify
-
 # A list of ops in order; stops at the first failure
 echo '[{"op":"goto","url":"https://example.com"},{"op":"assert","text":"documentation examples"},
       {"op":"tapOn","text":"Learn more"},{"op":"assert","text":"Example Domains"}]' \
-  | target/release/tapify --web run -
+  | tapify --web run -
 
 # One op per line in, one reply per line out (for a long-running runner)
-target/release/tapify --web --viewport 1100x720 stdio
+tapify --web --viewport 1100x720 stdio
 ```
 
 | op | arguments | reply |
@@ -356,10 +373,9 @@ keeps this order itself.
 ```bash
 # Needs Xcode. Boot simulators first (xcrun simctl boot <udid>).
 # For a device, use its UDID from `xcrun devicectl list devices` and give a signing team: export TAPIFY_TEAM=<team ID>
-cargo build --release -p tapify
-target/release/tapify --udid <udid> start --app com.apple.Preferences   # builds the first time: tens of seconds
-target/release/tapify --udid <udid> call '{"op":"tapOn","text":"General"}'
-target/release/tapify --udid <udid> stop
+tapify --udid <udid> start --app com.apple.Preferences   # builds the first time: tens of seconds
+tapify --udid <udid> call '{"op":"tapOn","text":"General"}'
+tapify --udid <udid> stop
 ```
 
 | op | arguments | reply |

@@ -1,0 +1,67 @@
+# Pushing a tag such as v0.1.0 builds every target and publishes a release that install.sh can fetch.
+name: release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  agent:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup default stable && rustup target add aarch64-linux-android x86_64-linux-android
+      - run: cargo xtask agent
+      - run: |
+          mkdir -p agent-out/arm64-v8a agent-out/x86_64
+          cp target/aarch64-linux-android/release/libtapify_agent.so agent-out/arm64-v8a/
+          cp target/x86_64-linux-android/release/libtapify_agent.so agent-out/x86_64/
+      - uses: actions/upload-artifact@v4
+        with: { name: android-agent, path: agent-out }
+
+  build:
+    needs: agent
+    strategy:
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-apple-darwin, os: macos-15 }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04 }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag matches Cargo.toml
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" cli/Cargo.toml
+      - run: rustup update stable --no-self-update && rustup default stable && rustup target add ${{ matrix.target }}
+      - if: contains(matrix.target, 'musl')
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq musl-tools
+          echo "CC_$(echo ${{ matrix.target }} | tr - _)=musl-gcc" >> "$GITHUB_ENV"
+      - run: cargo test --locked
+      - run: cargo build --release --locked -p tapify --target ${{ matrix.target }}
+      - uses: actions/download-artifact@v4
+        with: { name: android-agent, path: out/tapify/agent }
+      - name: Pack
+        run: |
+          mkdir -p out/tapify
+          cp target/${{ matrix.target }}/release/tapify LICENSE out/tapify/
+          cp -R ios out/tapify/
+          tar -czf tapify-${{ matrix.target }}.tar.gz -C out tapify
+      - uses: actions/upload-artifact@v4
+        with: { name: "tapify-${{ matrix.target }}", path: "tapify-*.tar.gz" }
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: "tapify-*", merge-multiple: true }
+      - run: sha256sum tapify-*.tar.gz > SHA256SUMS && cat SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes tapify-*.tar.gz SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -30,8 +30,34 @@ mod web;
 use anyhow::{bail, Result};
 use std::path::PathBuf;
 
+const USAGE: &str = "\
+tapify --serial <adb serial>   start | stop | call <json> | stdio | bench
+tapify --udid <ios device>     start [--app <bundle id>] | stop | call <json> | stdio | bench
+tapify --web                   run <file | -> | stdio | bench --playwright <dir>
+tapify serve [--config agent.json]   (macOS)
+
+https://github.com/Cottonray/tapify";
+
+/// The folder a release unpacks to, when this binary came from one: the device agents sit
+/// next to it. The command on PATH is a link, so links are followed.
+fn release_dir() -> Option<PathBuf> {
+    let dir = std::env::current_exe().ok()?.canonicalize().ok()?.parent()?.to_path_buf();
+    dir.join("agent").is_dir().then_some(dir)
+}
+
 fn main() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("--version" | "-V") => {
+            println!("tapify {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some("--help" | "-h") => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        _ => {}
+    }
     let web = flag(&mut args, "--web");
     let headed = flag(&mut args, "--headed");
     let udid = take(&mut args, "--udid");
@@ -138,8 +164,7 @@ fn default_agent(abi: &str) -> Result<PathBuf> {
         "x86_64" => "x86_64-linux-android",
         other => bail!("no agent build for ABI {other}"),
     };
-    let shipped = std::env::current_exe()?.with_file_name("agent").join(abi).join("libtapify_agent.so");
-    if shipped.exists() {
+    if let Some(shipped) = release_dir().map(|d| d.join("agent").join(abi).join("libtapify_agent.so")).filter(|p| p.exists()) {
         return Ok(shipped);
     }
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

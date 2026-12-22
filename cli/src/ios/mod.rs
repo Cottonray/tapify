@@ -86,7 +86,11 @@ impl Ios {
         Ok(*self.addr.get_or_init(|| SocketAddr::new(ip, self.port)))
     }
 
+    /// The release folder or this checkout: the Xcode project is in `ios`, builds go to `target`.
     fn dir() -> PathBuf {
+        if let Some(d) = crate::release_dir().filter(|d| d.join("ios").is_dir()) {
+            return d;
+        }
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
     }
 

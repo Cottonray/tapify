@@ -320,7 +320,7 @@ fn wait_text(wd: &mut WebDriver, direct: bool, text: &str, ty: Option<&str>) -> 
 /// Build WebDriverAgent for devices, signed with the agent's team under our bundle id.
 fn build_wda(dir: &Path) -> Result<std::path::PathBuf> {
     let team = std::env::var("TAPIFY_TEAM")?;
-    let derived = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/wda-device");
+    let derived = Ios::dir().join("target/wda-device");
     let out = Command::new("xcodebuild")
         .args(["build-for-testing", "-quiet", "-project"])
         .arg(dir.join("WebDriverAgent.xcodeproj"))
