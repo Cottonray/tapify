@@ -397,6 +397,8 @@ tapify --udid <udid> stop
 | `tapOn` | as `find` | the element tapped; error if none |
 | `tap` | `x`, `y` (points) | |
 | `swipe` | `x1`, `y1`, `x2`, `y2`, `duration` (ms, default 300) | drags, holds 0.15s, then lifts (so the list does not fling on) |
+| `scroll` | `direction` (`down` · `up`), `amount` (points, default 80% of the screen) | |
+| `scrollTo` | target as `find`, `direction` (`down` · `up`), `max` pages (default 20) | the element, or `null` once the content stops moving |
 | `type` · `setText` | `text`, `timeout` | waits for the keyboard, then types into the focused field (any language works) |
 | `key` | `name`: `back` (the navigation bar's back button) · `home` · `enter` | |
 | `dump` · `source` | | element tree (`type` · `label` · `identifier` · `value` · `frame` · `children`) |
@@ -575,7 +577,7 @@ A 1-round run the same day also gave 2.5x.
 
 - **Device session start** needs re-measuring under the fair conditions above. The simulator's session-start row was
   also measured before that change.
-- Scrolling to find an element off screen, long press, handling alerts.
+- Long press, handling alerts.
 - Launching the runner without `xcodebuild` (the way to cut session start).
 
 # Desktop apps
