@@ -156,6 +156,7 @@ tapify --serial emulator-5560 stop
 | `tap` | `x`, `y` | |
 | `swipe` | `from:[x,y]`, `to:[x,y]`, `ms` | |
 | `longPress` | `text` or `id`, or `x` and `y`; `ms` (default 600) | |
+| `alert` | `button` (its name, or its position from 0), `timeout` (default 5000) | the dialog in front: `title` · `texts` · `buttons` · `package`, or `null` once the time runs out. With `button`, presses it and waits for the dialog to leave (`pressed`); error if there is no dialog or no such button |
 | `scroll` | `direction` (`down` · `up`), `amount` (px, default 80% of the screen) | |
 | `scrollTo` | `text` or `id`, `direction` (`down` · `up`), `max` pages (default 20) | the node, or `null` once the content stops moving |
 | `focused` | | the node with input focus, or `null` |
@@ -171,6 +172,10 @@ Replies on the device socket carry `us` (microseconds spent inside the agent). `
 `{"ok":true,"value":…}` or `{"ok":false,"error":…}`.
 
 `text` also matches as a regex. **Checks should pass `"exact":true`**: as a regex `1.000` matches `1,000` too.
+
+A permission request ignores touches for a moment after it shows up (4 of 10 presses were lost). `tapOn` and `alert`
+press its buttons until it leaves (105 of 105); nothing else is ever pressed twice. A straight apostrophe matches the
+curly one in "Don’t allow".
 
 `launch` and `terminate` run through adb on the host, so they work in `call` and `stdio`, not on the device socket.
 

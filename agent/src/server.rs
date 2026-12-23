@@ -4,7 +4,7 @@
 //! serializing the actions is what a test wants anyway.
 
 use crate::jni::Env;
-use crate::ui::{Ui, UiNode};
+use crate::ui::{Alert, Ui, UiNode};
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -28,6 +28,10 @@ const POLL: Duration = Duration::from_millis(20);
 /// changes nothing at all pays this once.
 const REACT_MAX: Duration = Duration::from_millis(1_500);
 const REACT_POLL: Duration = Duration::from_millis(10);
+/// A permission request still there this long after a press did not take it.
+const PRESS_AGAIN: Duration = Duration::from_millis(500);
+/// How long a pressed alert may take to leave.
+const LEAVE_MAX: Duration = Duration::from_millis(3_000);
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
@@ -36,6 +40,7 @@ enum Request {
     Dump,
     Find { #[serde(flatten)] by: Selector, #[serde(default)] timeout: u64 },
     TapOn { #[serde(flatten)] by: Selector, #[serde(default = "default_timeout")] timeout: u64 },
+    Alert { button: Option<Button>, #[serde(default = "default_timeout")] timeout: u64 },
     Tap { x: f32, y: f32 },
     Swipe { from: (f32, f32), to: (f32, f32), #[serde(default = "default_swipe_ms")] ms: i64 },
     LongPress { #[serde(flatten)] by: Selector, x: Option<f32>, y: Option<f32>, #[serde(default = "default_press_ms")] ms: u64, #[serde(default = "default_timeout")] timeout: u64 },
@@ -47,6 +52,19 @@ enum Request {
     Key { code: i32 },
     Settle { #[serde(default = "default_quiet")] quiet: i64, #[serde(default = "default_settle_max")] max: i64 },
     Quit,
+}
+
+/// A button of an alert, by its name or its position from 0.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Button {
+    At(usize),
+    Named(String),
+}
+
+/// Android writes "Don’t allow" with a curly apostrophe; a straight one means the same.
+fn plain(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.contains('’') { s.replace('’', "'").into() } else { s.into() }
 }
 
 fn default_timeout() -> u64 { 5_000 }
@@ -83,12 +101,11 @@ impl Selector {
             let id = id.clone();
             return Ok(Box::new(move |n| n.id == id));
         }
-        let needle = self.text.clone().ok_or("give text or id")?;
+        let needle = plain(self.text.as_deref().ok_or("give text or id")?).into_owned();
         let re = if self.exact { None } else { Regex::new(&format!("^(?s:{needle})$")).ok() };
         Ok(Box::new(move |n| {
-            n.text == needle
-                || n.desc == needle
-                || re.as_ref().is_some_and(|re| re.is_match(&n.text) || re.is_match(&n.desc))
+            let (text, desc) = (plain(&n.text), plain(&n.desc));
+            text == needle || desc == needle || re.as_ref().is_some_and(|re| re.is_match(&text) || re.is_match(&desc))
         }))
     }
 }
@@ -153,10 +170,10 @@ fn handle(ui: &Ui, req: Request) -> Result<Value, String> {
         Request::Find { by, timeout } => to_json(wait_for(ui, &by, timeout)?),
         Request::TapOn { by, timeout } => {
             let node = reach(ui, &by, timeout)?;
-            let (x, y) = node.bounds.center();
-            act(ui, || ui.tap(x, y))?;
+            press(ui, &node)?;
             to_json(node)
         }
+        Request::Alert { button, timeout } => alert(ui, button, Duration::from_millis(timeout)),
         Request::Tap { x, y } => act(ui, || ui.tap(x, y)).map(|_| Value::Null),
         Request::Swipe { from, to, ms } => act(ui, || ui.swipe(from, to, ms, 0)).map(|_| Value::Null),
         Request::LongPress { by, x, y, ms, timeout } => {
@@ -182,6 +199,74 @@ fn handle(ui: &Ui, req: Request) -> Result<Value, String> {
         }
         Request::Quit => unreachable!(),
     }
+}
+
+/// Tap a node. A permission request ignores touches for a moment after it shows up (4 of 10
+/// presses were lost, none of an app's own dialog), so its buttons are pressed until it leaves.
+/// Nothing else is ever pressed twice: the first press may have done something.
+fn press(ui: &Ui, node: &UiNode) -> Result<(), String> {
+    let tap = |n: &UiNode| {
+        let (x, y) = n.bounds.center();
+        ui.tap(x, y)
+    };
+    let request = if node.package.ends_with(".permissioncontroller") { ui.alert()? } else { None };
+    let Some(request) = request.filter(|a| a.places.iter().any(|n| n.id == node.id)) else {
+        return act(ui, || tap(node));
+    };
+    let until = Instant::now() + LEAVE_MAX;
+    let mut pressed: Option<Instant> = None;
+    // The next request has the same buttons under another question. A change of place is no
+    // answer: the request may still have been sliding in, so the button is looked up each time.
+    while let Some(now) = ui.alert()?.filter(|a| a.texts == request.texts) {
+        if Instant::now() >= until {
+            break;
+        }
+        if pressed.is_none_or(|t| t.elapsed() >= PRESS_AGAIN) {
+            tap(now.places.iter().find(|n| n.id == node.id).unwrap_or(node))?;
+            pressed = Some(Instant::now());
+        }
+        std::thread::sleep(REACT_POLL);
+    }
+    ui.settle(QUIET_MS, SETTLE_MAX_MS);
+    Ok(())
+}
+
+/// Wait for an alert and say what it is: `null` when none comes. With `button`, press that one
+/// and wait for the alert to leave.
+fn alert(ui: &Ui, button: Option<Button>, timeout: Duration) -> Result<Value, String> {
+    let until = Instant::now() + timeout;
+    let mut last: Option<Alert> = None;
+    let found = loop {
+        let now = ui.alert()?;
+        // Its parts may still be coming in: take it once two looks agree. One that keeps
+        // changing, a countdown say, is taken as it is when the time is up.
+        if now == last && now.is_some() || Instant::now() >= until && (now.is_none() || last.is_some()) {
+            break now;
+        }
+        last = now;
+        std::thread::sleep(POLL);
+    };
+    let (alert, button) = match (found, button) {
+        (Some(a), Some(b)) => (a, b),
+        (None, Some(_)) => return Err("no alert is showing".into()),
+        (found, None) => return to_json(found),
+    };
+    let (at, asked) = match button {
+        Button::At(i) => (Some(i).filter(|&i| i < alert.buttons.len()), i.to_string()),
+        Button::Named(name) => (alert.buttons.iter().position(|b| plain(b) == plain(&name)), name),
+    };
+    let at = at.ok_or_else(|| format!("the alert \"{}\" has no button {asked}; it has: {}", alert.title, alert.buttons.join(", ")))?;
+    press(ui, &alert.places[at])?;
+    let until = Instant::now() + LEAVE_MAX;
+    while ui.alert()?.is_some_and(|a| a.texts == alert.texts && a.package == alert.package) {
+        if Instant::now() >= until {
+            return Err(format!("pressed \"{}\", but the alert \"{}\" is still there", alert.buttons[at], alert.title));
+        }
+        std::thread::sleep(POLL);
+    }
+    let mut reply = to_json(&alert)?;
+    reply["pressed"] = json!(alert.buttons[at]);
+    Ok(reply)
 }
 
 /// Do an action, then return once the screen has reacted to it and gone quiet.

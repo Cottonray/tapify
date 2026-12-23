@@ -26,7 +26,7 @@ const ACTION_SET_TEXT: i32 = 0x0020_0000;
 const FOCUS_INPUT: i32 = 1;
 
 /// One visible node, as `dump` returns it.
-#[derive(Serialize, Clone, Debug, Hash)]
+#[derive(Serialize, Clone, Debug, Hash, PartialEq)]
 pub struct UiNode {
     pub package: String,
     pub text: String,
@@ -45,7 +45,7 @@ pub struct UiNode {
     pub state: u8,
 }
 
-#[derive(Serialize, Clone, Copy, Debug, Default, Hash)]
+#[derive(Serialize, Clone, Copy, Debug, Default, Hash, PartialEq)]
 pub struct Bounds {
     pub left: i32,
     pub top: i32,
@@ -61,6 +61,18 @@ impl Bounds {
     pub fn center(&self) -> (f32, f32) {
         ((self.left + self.right) as f32 / 2.0, (self.top + self.bottom) as f32 / 2.0)
     }
+}
+
+/// A dialog in front: the app's own, or the system asking for a permission.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Alert {
+    pub title: String,
+    pub texts: Vec<String>,
+    pub buttons: Vec<String>,
+    /// Whose it is. A permission request belongs to the system's permission controller.
+    pub package: String,
+    #[serde(skip)]
+    pub places: Vec<UiNode>,
 }
 
 /// Method ids looked up once at start.
@@ -79,6 +91,7 @@ pub struct Ui {
     node_desc: jmethodID,
     node_id: jmethodID,
     node_package: jmethodID,
+    node_class: jmethodID,
     node_clickable: jmethodID,
     node_long_clickable: jmethodID,
     node_scrollable: jmethodID,
@@ -118,6 +131,10 @@ pub struct Ui {
 
     /// How far a finger moves before Android takes it for a scroll (8 dp), in px.
     slop: f32,
+    displays: Obj,
+    display_info: jmethodID,
+    display_width: jfieldID,
+    display_height: jfieldID,
 }
 
 impl Ui {
@@ -168,6 +185,10 @@ impl Ui {
         let res = env.static_obj(res_cls, env.static_method(res_cls, "getSystem", "()Landroid/content/res/Resources;")?, &[])?;
         let metrics = env.obj(res, env.method(res_cls, "getDisplayMetrics", "()Landroid/util/DisplayMetrics;")?, &[])?;
         let dpi = env.get_int(metrics, env.field(env.class("android/util/DisplayMetrics")?, "densityDpi", "I")?);
+        // Those metrics give the size as 0 outside an app, so it comes from the display itself.
+        let displays_cls = env.class("android/hardware/display/DisplayManagerGlobal")?;
+        let displays = env.static_method(displays_cls, "getInstance", "()Landroid/hardware/display/DisplayManagerGlobal;")?;
+        let display_cls = env.class("android/view/DisplayInfo")?;
 
         Ok(Self {
             env,
@@ -182,6 +203,7 @@ impl Ui {
             node_desc: env.method(node, "getContentDescription", "()Ljava/lang/CharSequence;")?,
             node_id: env.method(node, "getViewIdResourceName", "()Ljava/lang/String;")?,
             node_package: env.method(node, "getPackageName", "()Ljava/lang/CharSequence;")?,
+            node_class: env.method(node, "getClassName", "()Ljava/lang/CharSequence;")?,
             node_clickable: env.method(node, "isClickable", "()Z")?,
             node_long_clickable: env.method(node, "isLongClickable", "()Z")?,
             node_scrollable: env.method(node, "isScrollable", "()Z")?,
@@ -216,6 +238,10 @@ impl Ui {
             bundle_put: env.method(bundle_cls, "putCharSequence", "(Ljava/lang/String;Ljava/lang/CharSequence;)V")?,
             bundle_cls,
             slop: 8.0 * dpi as f32 / 160.0,
+            displays: env.global(env.static_obj(displays_cls, displays, &[])?),
+            display_info: env.method(displays_cls, "getDisplayInfo", "(I)Landroid/view/DisplayInfo;")?,
+            display_width: env.field(display_cls, "logicalWidth", "I")?,
+            display_height: env.field(display_cls, "logicalHeight", "I")?,
         })
     }
 
@@ -263,7 +289,8 @@ impl Ui {
 
     /// Walk the visible tree depth-first, like `uiautomator dump` (which also skips nodes
     /// that are not visible to the user), noting where each node sits.
-    fn walk(&self, n: Obj, parent: Option<usize>, nodes: &mut Vec<UiNode>, places: &mut Vec<Place>) -> JResult<()> {
+    /// Given `buttons`, also notes which nodes are buttons.
+    fn walk(&self, n: Obj, parent: Option<usize>, nodes: &mut Vec<UiNode>, places: &mut Vec<Place>, mut buttons: Option<&mut Vec<usize>>) -> JResult<()> {
         let e = self.env;
         if !e.bool(n, self.node_visible, &[])? {
             return Ok(());
@@ -272,6 +299,12 @@ impl Ui {
         let touchable = node.clickable || e.bool(n, self.node_long_clickable, &[])? || e.bool(n, self.node_scrollable, &[])?;
         let at = nodes.len();
         places.push(Place { parent, order: e.int(n, self.node_order, &[])?, touchable, bounds: node.bounds });
+        if let Some(buttons) = &mut buttons
+            && node.clickable
+            && matches!(self.char_seq(e.obj(n, self.node_class, &[])?)?.as_str(), "android.widget.Button" | "android.widget.ImageButton")
+        {
+            buttons.push(at);
+        }
         nodes.push(node);
         let count = e.int(n, self.node_child_count, &[])?;
         for i in 0..count {
@@ -280,7 +313,7 @@ impl Ui {
                 if Env::is_null(c) {
                     return Ok(());
                 }
-                self.walk(c, Some(at), nodes, places)
+                self.walk(c, Some(at), nodes, places, buttons.as_deref_mut())
             })?;
         }
         Ok(())
@@ -290,7 +323,7 @@ impl Ui {
         self.env.frame(64, || {
             let (mut nodes, mut places) = (Vec::new(), Vec::new());
             if let Some(root) = self.root()? {
-                self.walk(root, None, &mut nodes, &mut places)?;
+                self.walk(root, None, &mut nodes, &mut places, None)?;
             }
             Ok((nodes, places))
         })
@@ -302,6 +335,58 @@ impl Ui {
             n.covered = cover::over(&places, i).is_some();
         }
         Ok(nodes)
+    }
+
+    /// In px². Asked each time: unfolding a phone changes it.
+    fn screen_area(&self) -> JResult<i64> {
+        let info = self.env.obj(self.displays, self.display_info, &[v_int(0)])?;
+        if Env::is_null(info) {
+            return Err("no display".into());
+        }
+        Ok(self.env.get_int(info, self.display_width) as i64 * self.env.get_int(info, self.display_height) as i64)
+    }
+
+    /// The dialog in front, if there is one: a window smaller than the screen that has a button.
+    /// Drop-down lists are small windows too, but hold no buttons.
+    pub fn alert(&self) -> JResult<Option<Alert>> {
+        self.env.frame(64, || {
+            let (mut nodes, mut places, mut buttons) = (Vec::new(), Vec::new(), Vec::new());
+            let Some(root) = self.root()? else { return Ok(None) };
+            self.walk(root, None, &mut nodes, &mut places, Some(&mut buttons))?;
+            let Some(window) = nodes.first() else { return Ok(None) };
+            let b = window.bounds;
+            let area = (b.right - b.left) as i64 * (b.bottom - b.top) as i64;
+            if buttons.is_empty() || area * 10 > self.screen_area()? * 9 {
+                return Ok(None);
+            }
+            let says = |n: &UiNode| if n.text.is_empty() { n.desc.clone() } else { n.text.clone() };
+            let inside = |mut i: usize, of: usize| loop {
+                match places[i].parent {
+                    Some(p) if p == of => return true,
+                    Some(p) => i = p,
+                    None => return false,
+                }
+            };
+            // Compose puts a button's words in a node of their own below it.
+            let name = |i: usize| {
+                let own = says(&nodes[i]);
+                if !own.is_empty() {
+                    return own;
+                }
+                (i + 1..nodes.len()).filter(|&k| inside(k, i)).map(|k| says(&nodes[k])).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+            };
+            let texts: Vec<String> = (0..nodes.len())
+                .filter(|&i| !nodes[i].text.is_empty() && !buttons.iter().any(|&b| b == i || inside(i, b)))
+                .map(|i| nodes[i].text.clone())
+                .collect();
+            Ok(Some(Alert {
+                title: nodes.iter().find(|n| n.id == "alertTitle").map(|n| n.text.clone()).or_else(|| texts.first().cloned()).unwrap_or_default(),
+                buttons: buttons.iter().map(|&i| name(i)).collect(),
+                package: window.package.clone(),
+                places: buttons.iter().map(|&i| nodes[i].clone()).collect(),
+                texts,
+            }))
+        })
     }
 
     /// A hash of everything visible: what the screen says, where, and in what state.
