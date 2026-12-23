@@ -299,13 +299,19 @@ impl Ui {
         let touchable = node.clickable || e.bool(n, self.node_long_clickable, &[])? || e.bool(n, self.node_scrollable, &[])?;
         let at = nodes.len();
         places.push(Place { parent, order: e.int(n, self.node_order, &[])?, touchable, bounds: node.bounds });
+        nodes.push(node);
         if let Some(buttons) = &mut buttons
-            && node.clickable
             && matches!(self.char_seq(e.obj(n, self.node_class, &[])?)?.as_str(), "android.widget.Button" | "android.widget.ImageButton")
         {
-            buttons.push(at);
+            // Compose marks a button with an empty Button node inside the one that takes the touch.
+            let mut it = Some(at);
+            while let Some(i) = it.filter(|&i| !nodes[i].clickable) {
+                it = places[i].parent;
+            }
+            if let Some(i) = it.filter(|i| !buttons.contains(i)) {
+                buttons.push(i);
+            }
         }
-        nodes.push(node);
         let count = e.int(n, self.node_child_count, &[])?;
         for i in 0..count {
             e.frame(16, || -> JResult<()> {
