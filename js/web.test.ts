@@ -42,6 +42,21 @@ test("web", async (app) => {
   await app.expectVisible("Amount");
 });
 
+test("branches and waits", async (app) => {
+  await app.open(url);
+  assert.equal(await app.isVisible("Sent 7 to a", 0), false);
+  await app.tap("Send"); // answers after 200 ms
+  assert.equal(await app.isVisible("Sent 7 to a"), true);
+  assert.equal(await app.hasValue("#amt", ">=", "7", 0), true);
+  assert.equal(await app.hasValue("#amt", ">", "7", 0), false);
+  assert.equal(await app.hasValue("#nothing", "=", "7", 0), false);
+  const started = Date.now();
+  await app.wait(0.3);
+  assert.ok(Date.now() - started >= 295);
+  await assert.rejects(app.wait(0), /positive time/);
+  await assert.rejects(app.alert("OK"), /for phones/);
+});
+
 test("scrolling", async (app) => {
   await app.open(`${url}/long`);
   await app.scrollDown(300);

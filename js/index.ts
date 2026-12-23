@@ -168,6 +168,33 @@ export class App {
       throw new Error(held.length ? `Expected ${target} ${op} ${JSON.stringify(value)}, but it holds ${JSON.stringify(held.at(-1))}` : `Expected ${target} ${op} ${JSON.stringify(value)}, but it is missing`);
   }
 
+  /** Whether the target is on screen, for an `if`. Gives it `seconds` to show up. */
+  async isVisible(target: Target, seconds = 3) {
+    return this.#until(async () => !!(await this.#find(target)), seconds * 1000);
+  }
+
+  /** Whether what the element holds compares true, for an `if`. Gives it `seconds` to get there. */
+  async hasValue(target: Target, op: Comparison, value: string, seconds = 3) {
+    return this.#until(async () => (await this.#held(target)).some((actual) => compare(actual, op, value)), seconds * 1000);
+  }
+
+  /** Lets time pass. Everything else waits for the screen by itself. */
+  async wait(seconds: number) {
+    if (!(seconds > 0)) throw new Error(`Wait for a positive time, not ${seconds}`);
+    await sleep(seconds * 1000);
+  }
+
+  /** Phones: presses a button of the native alert or permission dialog in front, once it says `saying`, and waits for it to close. */
+  async alert(button: string, saying = "") {
+    if (this.platform !== "android" && this.platform !== "ios") throw new Error(`alert is for phones, not ${this.platform}`);
+    const seen = await this.#send({ op: "alert", timeout: TIMEOUT });
+    if (!seen) throw new Error("No alert is showing");
+    const squeeze = (s: string) => s.replace(/\s/g, "").replaceAll("’", "'");
+    const says = seen.texts.join(" ") || seen.title;
+    if (!squeeze(says).includes(squeeze(saying))) throw new Error(`Expected an alert saying ${JSON.stringify(saying)}, but it says ${JSON.stringify(says)}`);
+    await this.#send({ op: "alert", button, timeout: 1000 });
+  }
+
   /** Calls an API and checks the answer. Needs no device. */
   async request(method: string, url: string, { headers, body, status = 200, contains }: RequestOptions = {}) {
     const json = body !== undefined && typeof body !== "string";
@@ -251,8 +278,8 @@ export class App {
     return [node.fieldValue, node.fieldLabel].filter((v) => typeof v === "string");
   }
 
-  async #until(probe: () => Promise<boolean>) {
-    const end = Date.now() + TIMEOUT;
+  async #until(probe: () => Promise<boolean>, timeout = TIMEOUT) {
+    const end = Date.now() + timeout;
     for (;;) {
       if (await probe()) return true;
       if (Date.now() >= end) return false;

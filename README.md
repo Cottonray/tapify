@@ -82,6 +82,9 @@ TAPIFY_TARGET=web node --test transfer.test.ts   # or android:<serial>, ios:<udi
 | `fill(target, value)` · `type(value)` | replaces a field's value · types into the focused field |
 | `select(target, option)` | picks from a `<select>` on the web, a pop-up list or combo box on the desktop |
 | `press(key)` | `"Enter"` or `"Back"`; on the web and the desktop any key name, such as `"Mod+S"` (Cmd on macOS, Ctrl on Windows) |
+| `isVisible(target, seconds)` · `hasValue(target, op, value, seconds)` | answers true or false for an `if`, after giving the screen that long (default 3) |
+| `wait(seconds)` | lets time pass |
+| `alert(button, saying)` | phones only: presses a button of the native alert or permission dialog in front, optionally only when it says that |
 | `inWindow(title)` · `menu("File > Save")` | desktop only: keeps to one window · picks from the menu bar |
 | `scrollDown(amount?)` · `scrollUp(amount?)` | scrolls one page (80% of the screen), or by `amount` |
 | `scrollUntilVisible(target, "down" \| "up")` | scrolls page by page until the target is on screen (down unless told); fails when the content ends first |
