@@ -396,6 +396,8 @@ tapify --udid <udid> stop
 | `find` | `text`, `exact` (default true), `type` (e.g. `SearchField`), `timeout` (ms, default 10000) | first visible match, or `null` |
 | `tapOn` | as `find` | the element tapped; error if none |
 | `tap` | `x`, `y` (points) | |
+| `longPress` | as `tapOn`, or `x` and `y`; `ms` (default 600) | the element pressed |
+| `alert` | `button` (its name, or its position from 0), `timeout` | the alert showing: `title` · `texts` · `buttons` · `system`, or `null` once the time runs out. With `button`, presses it and waits for the alert to leave (`pressed`); error if there is no alert or no such button |
 | `swipe` | `x1`, `y1`, `x2`, `y2`, `duration` (ms, default 300) | drags, holds 0.15s, then lifts (so the list does not fling on) |
 | `scroll` | `direction` (`down` · `up`), `amount` (points, default 80% of the screen) | |
 | `scrollTo` | target as `find`, `direction` (`down` · `up`), `max` pages (default 20) | the element, or `null` once the content stops moving |
@@ -409,6 +411,15 @@ A find matches elements whose label, identifier, value, placeholder or title equ
 contains it ignoring case), and takes the **innermost** one whose centre is on screen. To drive an app another app
 launched, send `app` first — searching while holding a stale process after the app was relaunched from outside makes
 the first snapshot take seconds.
+
+`alert` sees both the app's own alerts and the system's (permission requests), which belong to another process, so `find`
+and `dump` do not show them. `tapOn` that finds nothing names a system alert standing in front. There is no "accept":
+the last button of a location request is the one that refuses, so say which button you mean.
+
+```sh
+tapify --udid <udid> call '{"op":"alert"}'                      # what is it asking?
+tapify --udid <udid> call '{"op":"alert","button":"Allow Once"}'
+```
 
 ## Lending simulators and apps to a server — `tapify serve`
 
@@ -577,7 +588,6 @@ A 1-round run the same day also gave 2.5x.
 
 - **Device session start** needs re-measuring under the fair conditions above. The simulator's session-start row was
   also measured before that change.
-- Long press, handling alerts.
 - Launching the runner without `xcodebuild` (the way to cut session start).
 
 # Desktop apps

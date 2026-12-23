@@ -68,6 +68,12 @@ static BOOL Near(CGRect a, CGRect b) {
            fabs(a.size.width - b.size.width) < 4 && fabs(a.size.height - b.size.height) < 4;
 }
 
+static NSString *AlertTitle(id<XCUIElementSnapshot> alert);
+static id<XCUIElementSnapshot> FindAlert(id<XCUIElementSnapshot> s);
+
+/// A tap is a 10 ms touch; longer only makes the call slower.
+static const double kTap = 0.01;
+
 static NSString *Str(id v) {
     if ([v isKindOfClass:NSString.class]) return v;
     if ([v isKindOfClass:NSNumber.class]) return [v stringValue];
@@ -79,6 +85,7 @@ static NSString *Str(id v) {
 
 @implementation TapifyAgent {
     XCUIApplication *_app;
+    XCUIApplication *_springboard; // shows the system's own alerts, such as permission requests
     id<XCUIElementSnapshot> _lastRoot; // the snapshot waitFor found its match in
     BOOL _quit;
     int _pending; // synthesized events whose completion has not come back yet
@@ -98,7 +105,7 @@ static BOOL Trusted(const struct sockaddr_storage *peer) {
 
 - (void)testServe {
     self.continueAfterFailure = YES;
-    _app = [[XCUIApplication alloc] initWithBundleIdentifier:@"com.apple.springboard"];
+    _app = _springboard = [[XCUIApplication alloc] initWithBundleIdentifier:@"com.apple.springboard"];
 
     int port = [NSProcessInfo.processInfo.environment[@"TAPIFY_PORT"] intValue] ?: 8123;
     int one = 1;
@@ -200,7 +207,14 @@ static void Fail(NSString *fmt, ...) {
         id<XCUIElementSnapshot> s = [self waitFor:r timeout:timeout steady:NO];
         return s ? [self describe:s] : NSNull.null;
     }
-    if ([op isEqualToString:@"tapOn"] || [op isEqualToString:@"click"]) {
+    BOOL longPress = [op isEqualToString:@"longPress"];
+    double hold = longPress ? (r[@"ms"] ? [r[@"ms"] doubleValue] : 600) / 1000.0 : kTap;
+    if (longPress && !Str(r[@"text"]).length) {
+        if (!r[@"x"] || !r[@"y"]) Fail(@"longPress needs text, or x and y");
+        [self press:CGPointMake([r[@"x"] doubleValue], [r[@"y"] doubleValue]) seconds:hold];
+        return NSNull.null;
+    }
+    if (longPress || [op isEqualToString:@"tapOn"] || [op isEqualToString:@"click"]) {
         // A match can be on screen yet under a bar that floats over the list (the search bar
         // at the bottom of iOS 26's Settings), whose touch area reaches ~30 pt past its
         // outline — and XCTest's own hit test still calls the spot hittable. Tap the part
@@ -208,7 +222,11 @@ static void Fail(NSString *fmt, ...) {
         double lastY = NAN;
         for (int scrolls = 0;; scrolls++) {
             id<XCUIElementSnapshot> s = [self waitFor:r timeout:timeout steady:YES];
-            if (!s) Fail(@"no visible element with text \"%@\"", Str(r[@"text"]));
+            if (!s) {
+                id<XCUIElementSnapshot> alert = [self alertIn:_springboard];
+                Fail(@"no visible element with text \"%@\"%@", Str(r[@"text"]),
+                     alert ? [NSString stringWithFormat:@"; the alert \"%@\" is in front", AlertTitle(alert)] : @"");
+            }
             CGRect f = s.frame;
             CGPoint p = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f));
             BOOL clear = [self clearPoint:&p of:f in:_lastRoot];
@@ -218,10 +236,11 @@ static void Fail(NSString *fmt, ...) {
                 [self scrollToMiddle:p.y];
                 continue;
             }
-            [self tapAt:p];
+            [self press:p seconds:hold];
             return [self describe:s];
         }
     }
+    if ([op isEqualToString:@"alert"]) return [self alert:r[@"button"] timeout:timeout] ?: NSNull.null;
     if ([op isEqualToString:@"swipe"]) {
         double ms = r[@"duration"] ? [r[@"duration"] doubleValue] : 300;
         [self dragFrom:CGPointMake([r[@"x1"] doubleValue], [r[@"y1"] doubleValue])
@@ -383,6 +402,117 @@ static void Fail(NSString *fmt, ...) {
     return out;
 }
 
+// ── Alerts ──
+
+/// The alert `app` is showing, or nil.
+- (id<XCUIElementSnapshot>)alertIn:(XCUIApplication *)app {
+    id<XCUIElementSnapshot> root = [app snapshotWithError:nil];
+    return root ? FindAlert(root) : nil;
+}
+
+static id<XCUIElementSnapshot> FindAlert(id<XCUIElementSnapshot> s) {
+    for (id<XCUIElementSnapshot> c in s.children) {
+        // Safari draws the alerts of a web page itself.
+        BOOL alert = c.elementType == XCUIElementTypeAlert || [c.identifier isEqualToString:@"SFDialogView"];
+        id<XCUIElementSnapshot> hit = alert && c.frame.size.width > 0 ? c : FindAlert(c);
+        if (hit) return hit;
+    }
+    return nil;
+}
+
+/// An alert's buttons, and the texts that are not a button's own.
+static void ReadAlert(id<XCUIElementSnapshot> s, NSMutableArray<id<XCUIElementSnapshot>> *buttons, NSMutableArray<NSString *> *texts) {
+    for (id<XCUIElementSnapshot> c in s.children) {
+        XCUIElementType t = c.elementType;
+        if (t == XCUIElementTypeButton) {
+            if (c.frame.size.width > 0) [buttons addObject:c];
+            continue;
+        }
+        if ((t == XCUIElementTypeStaticText || t == XCUIElementTypeTextView) && c.label.length) [texts addObject:c.label];
+        ReadAlert(c, buttons, texts);
+    }
+}
+
+static NSString *AlertTitle(id<XCUIElementSnapshot> alert) {
+    if (alert.label.length) return alert.label;
+    NSMutableArray *texts = [NSMutableArray array];
+    ReadAlert(alert, [NSMutableArray array], texts);
+    return texts.firstObject ?: @"";
+}
+
+/// iOS writes "Don’t Allow" with a curly apostrophe; a straight one means the same.
+static NSString *Plain(NSString *s) {
+    return [s stringByReplacingOccurrencesOfString:@"\u2019" withString:@"'"];
+}
+
+/// Waits for an alert, the system's before the app's own since it covers it, and says what it
+/// is: nil when none comes. With `button`, a name or a position from 0, presses that button
+/// and waits for the alert to leave. There is no "accept": which button that would be differs
+/// (the last of a location request is the one that refuses).
+- (NSDictionary *)alert:(id)button timeout:(double)timeout {
+    if (button == NSNull.null) button = nil;
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:timeout];
+    CGRect last = CGRectNull;
+    for (;;) {
+        BOOL system = YES;
+        id<XCUIElementSnapshot> alert = [self alertIn:_springboard];
+        if (!alert && _app != _springboard) {
+            system = NO;
+            alert = [self alertIn:_app];
+        }
+        // Still growing into place, its buttons are not yet where they will take a tap.
+        if (alert && Near(alert.frame, last)) return [self alert:alert system:system press:button];
+        last = alert ? alert.frame : CGRectNull;
+        if (!alert && [until timeIntervalSinceNow] <= 0) break;
+        [self pause:0.05];
+    }
+    if (button) Fail(@"no alert is showing");
+    return nil;
+}
+
+- (NSDictionary *)alert:(id<XCUIElementSnapshot>)alert system:(BOOL)system press:(id)button {
+    NSMutableArray<id<XCUIElementSnapshot>> *buttons = [NSMutableArray array];
+    NSMutableArray<NSString *> *texts = [NSMutableArray array];
+    ReadAlert(alert, buttons, texts);
+    NSString *title = AlertTitle(alert);
+    NSArray<NSString *> *names = [buttons valueForKey:@"label"];
+    NSMutableDictionary *d = [@{
+        @"title" : title,
+        @"texts" : texts,
+        @"buttons" : names,
+        @"system" : @(system),
+    } mutableCopy];
+    if (!button) return d;
+
+    NSUInteger at = NSNotFound;
+    if ([button isKindOfClass:NSNumber.class]) {
+        if ([button integerValue] >= 0) at = [button unsignedIntegerValue];
+    } else {
+        NSString *want = Plain(Str(button));
+        at = [names indexOfObjectPassingTest:^BOOL(NSString *n, NSUInteger i, BOOL *stop) { return [Plain(n) isEqualToString:want]; }];
+    }
+    if (at >= buttons.count) Fail(@"the alert \"%@\" has no button %@; it has: %@", title, button, [names componentsJoinedByString:@", "]);
+    if (!buttons[at].enabled) Fail(@"the button \"%@\" is disabled", names[at]);
+    CGRect f = buttons[at].frame;
+    d[@"pressed"] = names[at];
+    // An alert ignores touches until it has finished appearing, though a snapshot already shows
+    // it in place (0 of 15 presses took; 15 of 15 a second later). One that took makes the alert
+    // leave, so while it has not been seen gone, press again. Another alert may follow at once.
+    NSDate *until = [NSDate dateWithTimeIntervalSinceNow:3], *again = NSDate.distantPast;
+    for (;;) {
+        if ([again timeIntervalSinceNow] <= 0) {
+            [self tapAt:CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f))];
+            again = [NSDate dateWithTimeIntervalSinceNow:0.5];
+        }
+        id<XCUIElementSnapshot> now = [self alertIn:system ? _springboard : _app];
+        NSMutableArray<NSString *> *said = [NSMutableArray array];
+        if (now) ReadAlert(now, [NSMutableArray array], said);
+        if (!now || ![said isEqual:texts]) return d;
+        if ([until timeIntervalSinceNow] <= 0) Fail(@"pressed \"%@\", but the alert \"%@\" is still there", names[at], title);
+        [self pause:0.05];
+    }
+}
+
 // ── Acting ──
 
 /// The back button of the top navigation bar, like WebDriverAgent's /back.
@@ -538,19 +668,23 @@ static void CollectBars(id<XCUIElementSnapshot> s, double screenHeight, NSMutabl
 }
 
 - (void)tapAt:(CGPoint)p {
+    [self press:p seconds:kTap];
+}
+
+- (void)press:(CGPoint)p seconds:(double)seconds {
     Class Path = NSClassFromString(@"XCPointerEventPath");
     Class Record = NSClassFromString(@"XCSynthesizedEventRecord");
     XCUIDevice *device = XCUIDevice.sharedDevice;
     if (Path && Record && [device respondsToSelector:@selector(eventSynthesizer)]) {
         XCPointerEventPath *path = [[Path alloc] initForTouchAtPoint:p offset:0];
-        [path liftUpAtOffset:0.01]; // a 10 ms touch; longer only makes the call slower
+        [path liftUpAtOffset:seconds];
         XCSynthesizedEventRecord *record = [[Record alloc] initWithName:@"tapify tap" interfaceOrientation:UIInterfaceOrientationPortrait];
         [record addPointerEventPath:path];
-        [self synthesize:record within:0.06];
+        [self synthesize:record within:seconds + 0.05];
         return;
     }
     XCUICoordinate *origin = [_app coordinateWithNormalizedOffset:CGVectorMake(0, 0)];
-    [[origin coordinateWithOffset:CGVectorMake(p.x, p.y)] tap];
+    [[origin coordinateWithOffset:CGVectorMake(p.x, p.y)] pressForDuration:seconds];
 }
 
 @end

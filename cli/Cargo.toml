@@ -1,6 +1,6 @@
 [package]
 name = "tapify"
-version = "0.4.0"
+version = "0.5.0"
 edition.workspace = true
 publish.workspace = true
 description = "Drives Android, iOS, Chrome and desktop apps; benchmarks against Appium, Playwright and agent-desktop"
