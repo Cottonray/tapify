@@ -435,6 +435,7 @@ let first = out.len();
     /// opened one level at a time.
     pub fn menu(&self, pid: u32, path: &[String]) -> Result<()> {
         let plain = |s: &str| norm(&s.split('\t').next().unwrap_or("").replace('&', "").replace('\u{2026}', "..."));
+        let same = |have: &str, want: &str| plain(have) == plain(want) || super::without_key(&plain(have)) == Some(&plain(want));
         for w in self.windows_of(pid) {
             let mut menu = unsafe { GetMenu(w) };
             if menu.is_invalid() {
@@ -445,7 +446,7 @@ let first = out.len();
                 let hit = items.clone().find(|i| {
                     let mut s = [0u16; 256];
                     let n = unsafe { GetMenuStringW(menu, *i, Some(&mut s), MF_BYPOSITION) };
-                    plain(&String::from_utf16_lossy(&s[..n as usize])) == plain(want)
+                    same(&String::from_utf16_lossy(&s[..n as usize]), want)
                 });
                 let i = hit.ok_or_else(|| anyhow!("no menu item {want:?}"))?;
                 if level + 1 == path.len() {
@@ -466,7 +467,7 @@ let first = out.len();
             loop {
                 let t = self.tree(pid)?;
                 // Below the bar, only an open menu counts; it can be a child of another window.
-                let fits = |n: &&Node<El>| n.role == "MenuItem" && plain(&n.text) == plain(want);
+                let fits = |n: &&Node<El>| n.role == "MenuItem" && same(&n.text, want);
                 if let Some(n) = t.iter().find(fits) {
                     if !n.enabled {
                         bail!("menu item {want:?} is disabled");

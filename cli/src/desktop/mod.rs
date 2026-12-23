@@ -130,9 +130,11 @@ impl Query {
         };
         let control = n.clickable || n.editable;
         if fits(&n.text) || fits(&n.desc) {
-            Some(if control { 0 } else { 1 })
+            Some(if control { 0 } else { 2 })
+        } else if matches!(n.role.as_str(), "Button" | "CheckBox" | "RadioButton" | "MenuItem" | "Tab") && without_key(&n.text).is_some_and(fits) {
+            Some(1)
         } else if fits(&n.value) {
-            Some(if control { 3 } else { 1 })
+            Some(if control { 3 } else { 2 })
         } else {
             None
         }
@@ -163,6 +165,16 @@ impl Query {
             (!label.clickable && near).then_some(next)
         })
     }
+}
+
+/// `No(N)` without its `(N)`: where Latin letters are not part of the language, Windows writes
+/// the key that presses a button behind its name.
+fn without_key(name: &str) -> Option<&str> {
+    let name = name.trim_end().trim_end_matches(['.', '…']);
+    let (rest, key) = name.strip_suffix(')')?.rsplit_once('(')?;
+    let one = matches!(key.as_bytes(), [k] if k.is_ascii_uppercase());
+    // A name in Latin letters has its key within, so there the brackets mean something else.
+    (one && rest.chars().any(|c| c.is_alphabetic() && !c.is_ascii())).then(|| rest.trim_end())
 }
 
 impl std::fmt::Display for Query {
@@ -708,6 +720,20 @@ mod tests {
 
     fn q(v: Value) -> Query {
         Query::new(&v).unwrap()
+    }
+
+    #[test]
+    fn a_button_is_found_without_the_key_behind_its_name() {
+        let no = |t: &str| [node("StaticText", "아니요", 0), node("Button", t, 30)];
+        for name in ["아니요(N)", "아니요 (N)", "아니요(N)...", "아니요"] {
+            assert_eq!(q(json!({"text": "아니요"})).pick(&no(name)), Some(1), "{name}");
+        }
+        for name in ["아니요(2)", "아니요(NO)", "아니요(n)"] {
+            assert_eq!(q(json!({"text": "아니요"})).pick(&no(name)), Some(0), "{name}");
+        }
+        assert_eq!(q(json!({"text": "Grade"})).pick(&[node("Button", "Grade(A)", 0)]), None);
+        assert_eq!(q(json!({"text": "등급"})).pick(&[node("Row", "등급(A)", 0)]), None);
+        assert_eq!(q(json!({"text": "저장"})).pick(&[node("Button", "저장(S)", 0), node("Button", "저장", 30)]), Some(1));
     }
 
     #[test]

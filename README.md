@@ -647,6 +647,7 @@ Every op takes `window`, a title or an id, to keep to one window; given to `laun
   that goes through accessibility works. Merely covered windows have no such limits.
 - **Pop-up lists on macOS** raise their window for about a tenth of a second. The order of the windows is put back after.
 - An app may come forward by itself when it starts. The one that was in front is put back.
+- Windows: `아니요(N)`, a button with its key behind a Korean, Japanese or Chinese name, is also found as `아니요`.
 - Windows: the program must run in the logged-on session, so not straight from SSH or a service. Apps that run as
   administrator can be driven only by a tapify that does too.
 - Apps that draw everything themselves, such as games, have no elements: use `tap` and `screenshot`.
