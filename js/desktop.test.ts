@@ -52,3 +52,19 @@ nodeTest("two windows of one app at once", { skip: !form && "set TAPIFY_FORM" },
     await main.close();
   }
 });
+
+nodeTest("a dialog as the chosen window", { skip: process.platform !== "win32" ? "only Windows dialogs have the owner's app and a title" : !form && "set TAPIFY_FORM" }, async () => {
+  const app = new App("desktop");
+  try {
+    await app.open(form!);
+    await app.tap("Ask");
+    await app.expectVisible("Really?");
+    await app.inWindow("Ask");
+    await app.expectVisible("Really?");
+    await app.tap("#7");
+    await app.inWindow();
+    await app.expectVisible("Said no");
+  } finally {
+    await app.close();
+  }
+});

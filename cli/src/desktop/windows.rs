@@ -128,8 +128,10 @@ impl Os {
     fn windows_of(&self, pid: u32) -> Vec<HWND> {
         let mut all = windows_of(pid);
         if let Some(id) = self.only {
+            // Up from owner to owner: the chosen window may itself be a dialog of another.
             // Open menus often belong to no window, and an app has one open at a time.
-            all.retain(|w| number(unsafe { GetAncestor(*w, GA_ROOTOWNER) }) == id || (title(*w).is_empty() && number(*w) != id));
+            let within = |w: HWND| std::iter::successors(Some(w), |w| unsafe { GetWindow(*w, GW_OWNER) }.ok()).any(|w| number(w) == id);
+            all.retain(|w| within(*w) || title(*w).is_empty());
         }
         all
     }
