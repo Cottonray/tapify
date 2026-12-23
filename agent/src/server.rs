@@ -152,7 +152,7 @@ fn handle(ui: &Ui, req: Request) -> Result<Value, String> {
         Request::Dump => to_json(ui.dump()?),
         Request::Find { by, timeout } => to_json(wait_for(ui, &by, timeout)?),
         Request::TapOn { by, timeout } => {
-            let node = wait_for(ui, &by, timeout)?.ok_or("not found")?;
+            let node = reach(ui, &by, timeout)?;
             let (x, y) = node.bounds.center();
             act(ui, || ui.tap(x, y))?;
             to_json(node)
@@ -162,7 +162,7 @@ fn handle(ui: &Ui, req: Request) -> Result<Value, String> {
         Request::LongPress { by, x, y, ms, timeout } => {
             let (x, y) = match (x, y) {
                 (Some(x), Some(y)) => (x, y),
-                _ => wait_for(ui, &by, timeout)?.ok_or("not found")?.bounds.center(),
+                _ => reach(ui, &by, timeout)?.bounds.center(),
             };
             act(ui, || ui.long_press(x, y, ms)).map(|_| Value::Null)
         }
@@ -214,16 +214,21 @@ fn scroll_to(ui: &Ui, by: &Selector, direction: Direction, max: u32) -> Result<O
     ui.find(&*pred)
 }
 
-/// Look for the node until it shows up or `timeout_ms` passes. The first look is immediate.
+/// The node to touch. A covered one would pass the touch on to whatever is in front of it.
+fn reach(ui: &Ui, by: &Selector, timeout_ms: u64) -> Result<UiNode, String> {
+    let node = wait_for(ui, by, timeout_ms)?.ok_or("not found")?;
+    if node.covered { Err("covered by something in front of it".into()) } else { Ok(node) }
+}
+
+/// Look for the node until it shows up in the open or `timeout_ms` passes; one still covered by
+/// then comes back marked `covered`. The first look is immediate.
 fn wait_for(ui: &Ui, by: &Selector, timeout_ms: u64) -> Result<Option<UiNode>, String> {
     let pred = by.matcher()?;
     let until = Instant::now() + Duration::from_millis(timeout_ms);
     loop {
-        if let Some(n) = ui.find(&*pred)? {
-            return Ok(Some(n));
-        }
-        if Instant::now() >= until {
-            return Ok(None);
+        let found = ui.find(&*pred)?;
+        if found.as_ref().is_some_and(|n| !n.covered) || Instant::now() >= until {
+            return Ok(found);
         }
         std::thread::sleep(POLL);
     }

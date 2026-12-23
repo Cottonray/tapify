@@ -151,8 +151,8 @@ tapify --serial emulator-5560 stop
 |---|---|---|
 | `ping` | | agent version |
 | `dump` | | `UiNode[]`, text, ids, bounds and state of every visible node |
-| `find` | `text` or `id`, `timeout` (ms, default 0) | first match, or `null` |
-| `tapOn` | `text` or `id`, `timeout` (default 5000) | the node tapped; error if none |
+| `find` | `text` or `id`, `timeout` (ms, default 0) | first match, one in the open before a covered one, or `null` |
+| `tapOn` | `text` or `id`, `timeout` (default 5000) | the node tapped; error if none, or if it is still covered |
 | `tap` | `x`, `y` | |
 | `swipe` | `from:[x,y]`, `to:[x,y]`, `ms` | |
 | `longPress` | `text` or `id`, or `x` and `y`; `ms` (default 600) | |
@@ -177,6 +177,11 @@ Replies on the device socket carry `us` (microseconds spent inside the agent). `
 To ship the binary without this checkout, put the agents next to it as `agent/<abi>/libtapify_agent.so`
 (`arm64-v8a`, `x86_64`). A static Linux build needs no container:
 `CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --release -p tapify --target x86_64-unknown-linux-musl`.
+
+**Covered nodes.** Android calls a node visible even when a popup hides all of it, so `dump` and `find` mark such
+nodes `"covered": true` and `tapOn` does not touch them: the tap would land on the popup. A node counts as covered when
+something drawn later, that takes touches, lies over all of it. Inside a web page and in Compose the drawing order is not
+reported, so nothing there is marked as covered by its own page.
 
 **Only one UiAutomation can attach per device.** While the agent runs, Appium, Maestro and `uiautomator dump` cannot
 attach, and the other way round. `stop` before using another tool. `bench` keeps this order itself.

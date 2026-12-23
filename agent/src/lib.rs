@@ -5,6 +5,7 @@
 //! connects UiAutomation once and serves requests on an abstract Unix socket that the host
 //! reaches with `adb forward`.
 
+mod cover;
 mod jni;
 mod server;
 mod ui;

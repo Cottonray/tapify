@@ -6,6 +6,7 @@
 //! the tree from the accessibility cache the connection keeps up to date, and only wait for
 //! the screen to settle right after an action of our own, with a short quiet window.
 
+use crate::cover::{self, Place};
 use crate::jni::{v_bool, v_float, v_int, v_long, v_obj, Env, JResult, Obj};
 use jni_sys::{jclass, jfieldID, jmethodID};
 use serde::Serialize;
@@ -34,13 +35,17 @@ pub struct UiNode {
     pub desc: String,
     pub clickable: bool,
     pub bounds: Bounds,
+    /// Something drawn later that takes touches (a popup, a sheet, its dimmed backdrop) lies over
+    /// all of it. Android still reports such a node as visible to the user.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub covered: bool,
     /// checked · selected · focused, as bits. Not sent; only part of the screen signature,
     /// so that toggling a switch or focusing a field counts as the screen reacting.
     #[serde(skip)]
     pub state: u8,
 }
 
-#[derive(Serialize, Clone, Copy, Debug, Hash)]
+#[derive(Serialize, Clone, Copy, Debug, Default, Hash)]
 pub struct Bounds {
     pub left: i32,
     pub top: i32,
@@ -49,6 +54,10 @@ pub struct Bounds {
 }
 
 impl Bounds {
+    pub fn contains(&self, o: &Bounds) -> bool {
+        self.left <= o.left && self.top <= o.top && self.right >= o.right && self.bottom >= o.bottom
+    }
+
     pub fn center(&self) -> (f32, f32) {
         ((self.left + self.right) as f32 / 2.0, (self.top + self.bottom) as f32 / 2.0)
     }
@@ -71,6 +80,9 @@ pub struct Ui {
     node_id: jmethodID,
     node_package: jmethodID,
     node_clickable: jmethodID,
+    node_long_clickable: jmethodID,
+    node_scrollable: jmethodID,
+    node_order: jmethodID,
     node_visible: jmethodID,
     node_checked: jmethodID,
     node_selected: jmethodID,
@@ -171,6 +183,9 @@ impl Ui {
             node_id: env.method(node, "getViewIdResourceName", "()Ljava/lang/String;")?,
             node_package: env.method(node, "getPackageName", "()Ljava/lang/CharSequence;")?,
             node_clickable: env.method(node, "isClickable", "()Z")?,
+            node_long_clickable: env.method(node, "isLongClickable", "()Z")?,
+            node_scrollable: env.method(node, "isScrollable", "()Z")?,
+            node_order: env.method(node, "getDrawingOrder", "()I")?,
             node_visible: env.method(node, "isVisibleToUser", "()Z")?,
             node_checked: env.method(node, "isChecked", "()Z")?,
             node_selected: env.method(node, "isSelected", "()Z")?,
@@ -233,6 +248,7 @@ impl Ui {
             id: id.rsplit('/').next().unwrap_or("").to_string(),
             desc: self.char_seq(e.obj(n, self.node_desc, &[])?)?,
             clickable: e.bool(n, self.node_clickable, &[])?,
+            covered: false,
             state: e.bool(n, self.node_checked, &[])? as u8
                 | (e.bool(n, self.node_selected, &[])? as u8) << 1
                 | (e.bool(n, self.node_focused, &[])? as u8) << 2,
@@ -246,42 +262,46 @@ impl Ui {
     }
 
     /// Walk the visible tree depth-first, like `uiautomator dump` (which also skips nodes
-    /// that are not visible to the user). `visit` returns `true` to stop early.
-    fn walk(&self, n: Obj, visit: &mut dyn FnMut(UiNode) -> bool) -> JResult<bool> {
+    /// that are not visible to the user), noting where each node sits.
+    fn walk(&self, n: Obj, parent: Option<usize>, nodes: &mut Vec<UiNode>, places: &mut Vec<Place>) -> JResult<()> {
         let e = self.env;
         if !e.bool(n, self.node_visible, &[])? {
-            return Ok(false);
+            return Ok(());
         }
-        if visit(self.node(n)?) {
-            return Ok(true);
-        }
+        let node = self.node(n)?;
+        let touchable = node.clickable || e.bool(n, self.node_long_clickable, &[])? || e.bool(n, self.node_scrollable, &[])?;
+        let at = nodes.len();
+        places.push(Place { parent, order: e.int(n, self.node_order, &[])?, touchable, bounds: node.bounds });
+        nodes.push(node);
         let count = e.int(n, self.node_child_count, &[])?;
         for i in 0..count {
-            let stop = e.frame(16, || -> JResult<bool> {
+            e.frame(16, || -> JResult<()> {
                 let c = e.obj(n, self.node_child, &[v_int(i)])?;
                 if Env::is_null(c) {
-                    return Ok(false);
+                    return Ok(());
                 }
-                self.walk(c, visit)
+                self.walk(c, Some(at), nodes, places)
             })?;
-            if stop {
-                return Ok(true);
-            }
         }
-        Ok(false)
+        Ok(())
+    }
+
+    fn read(&self) -> JResult<(Vec<UiNode>, Vec<Place>)> {
+        self.env.frame(64, || {
+            let (mut nodes, mut places) = (Vec::new(), Vec::new());
+            if let Some(root) = self.root()? {
+                self.walk(root, None, &mut nodes, &mut places)?;
+            }
+            Ok((nodes, places))
+        })
     }
 
     pub fn dump(&self) -> JResult<Vec<UiNode>> {
-        self.env.frame(64, || {
-            let mut out = Vec::new();
-            if let Some(root) = self.root()? {
-                self.walk(root, &mut |n| {
-                    out.push(n);
-                    false
-                })?;
-            }
-            Ok(out)
-        })
+        let (mut nodes, places) = self.read()?;
+        for (i, n) in nodes.iter_mut().enumerate() {
+            n.covered = cover::over(&places, i).is_some();
+        }
+        Ok(nodes)
     }
 
     /// A hash of everything visible: what the screen says, where, and in what state.
@@ -289,7 +309,7 @@ impl Ui {
     pub fn signature(&self) -> JResult<u64> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        for n in self.dump()? {
+        for n in self.read()?.0 {
             n.hash(&mut h);
         }
         Ok(h.finish())
@@ -323,22 +343,18 @@ impl Ui {
         })
     }
 
-    /// First node matching `pred`, or `None`. Stops walking at the first hit.
+    /// First node matching `pred`, or `None`. One in the open is preferred to a covered one:
+    /// a popup often repeats a label of the screen behind it ("Next", "OK").
     pub fn find(&self, pred: &dyn Fn(&UiNode) -> bool) -> JResult<Option<UiNode>> {
-        self.env.frame(64, || {
-            let mut hit = None;
-            if let Some(root) = self.root()? {
-                self.walk(root, &mut |n| {
-                    if pred(&n) {
-                        hit = Some(n);
-                        true
-                    } else {
-                        false
-                    }
-                })?;
+        let (nodes, places) = self.read()?;
+        let mut behind = None;
+        for (i, n) in nodes.iter().enumerate().filter(|(_, n)| pred(n)) {
+            if cover::over(&places, i).is_none() {
+                return Ok(Some(n.clone()));
             }
-            Ok(hit)
-        })
+            behind.get_or_insert_with(|| UiNode { covered: true, ..n.clone() });
+        }
+        Ok(behind)
     }
 
     /// Wait until no accessibility event has arrived for `quiet_ms`, at most `max_ms`.
@@ -404,7 +420,7 @@ impl Ui {
     /// stay clear of the bars at the top and bottom. Each stroke rests before the lift, so
     /// nothing flings on, and makes up for the touch slop the list swallows.
     pub fn scroll(&self, down: bool, amount: Option<f32>) -> JResult<()> {
-        let screen = self.dump()?.first().map(|n| n.bounds).ok_or("no active window")?;
+        let screen = self.read()?.0.first().map(|n| n.bounds).ok_or("no active window")?;
         let height = (screen.bottom - screen.top) as f32;
         let (x, middle) = ((screen.left + screen.right) as f32 / 2.0, screen.top as f32 + height / 2.0);
         let mut left = amount.unwrap_or(height * 0.8);
