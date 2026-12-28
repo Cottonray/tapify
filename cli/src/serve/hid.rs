@@ -336,6 +336,8 @@ const OPTION: u64 = 0xe2;
 const COMMAND: u64 = 0xe3;
 const BACKSPACE: u64 = 0x2a;
 const CAPS_LOCK: u64 = 0x39;
+const RIGHT: u64 = 0x4f;
+const LEFT: u64 = 0x50;
 
 /// A key the server names, as iOS takes it: its HID usage, and what is held with it.
 ///
@@ -383,6 +385,13 @@ pub struct Hid {
     selecting: Option<Instant>,
     /// Keys of a syllable the viewer is still composing, which are typed already.
     composed: Vec<(u64, bool)>,
+    /// How many keys of the last syllable the guest still holds. It may go on with it when more is typed.
+    open: usize,
+}
+
+/// How many keys of its last syllable a guest holds after this text.
+fn unfinished(text: &str) -> usize {
+    text.chars().next_back().and_then(|c| hangul_keys(c.encode_utf8(&mut [0; 4]))).map_or(0, |keys| keys.len())
 }
 
 /// A touch this long after the last key brings the keyboard on the screen back.
@@ -391,6 +400,8 @@ const TYPING: Duration = Duration::from_secs(10);
 const SELECTING: Duration = Duration::from_millis(750);
 /// Between a key and Caps Lock. Closer together, some were lost; at this distance none of 50 was.
 const PAUSE: Duration = Duration::from_millis(300);
+/// How long a web page takes to handle a key. Of two arrows sent at once the second was lost; 30 ms apart, it was not.
+const HANDLING: Duration = Duration::from_millis(60);
 
 impl Hid {
     pub fn open(sim: Arc<Simulator>) -> Result<Hid> {
@@ -405,6 +416,7 @@ impl Hid {
             last: None,
             selecting: None,
             composed: Vec::new(),
+            open: 0,
         })
     }
 
@@ -424,7 +436,7 @@ impl Hid {
 
     fn down(&mut self, p: Point) -> Result<()> {
         self.release()?;
-        self.touched();
+        self.touched()?;
         let edge = edge(p);
         self.contact(p, Phase::Start, edge)?;
         self.held = Some((p, edge));
@@ -454,9 +466,33 @@ impl Hid {
     }
 
     /// Another field, app or key on the screen may select another keyboard.
-    fn touched(&mut self) {
+    fn touched(&mut self) -> Result<()> {
         self.composed.clear();
         self.language = None;
+        self.settle()?;
+        self.handled();
+        Ok(())
+    }
+
+    /// Wait until what was typed last has reached the field, so that what comes next does not overtake it.
+    fn handled(&self) {
+        if let Some((_, used)) = &self.keyboard {
+            std::thread::sleep(HANDLING.saturating_sub(used.elapsed()));
+        }
+    }
+
+    /// End the syllable the guest holds. On a web page it would open the next field too: `회` typed in
+    /// one and `광` in another gave `회광`. Left and right leave the cursor where it was, since a
+    /// letter was just typed before it.
+    fn settle(&mut self) -> Result<()> {
+        if std::mem::take(&mut self.open) > 0 && self.keyboard.is_some() {
+            for arrow in [LEFT, RIGHT] {
+                self.handled();
+                self.chord(&[], arrow)?;
+            }
+            self.handled();
+        }
+        Ok(())
     }
 
     /// Lift a finger nobody will lift any more.
@@ -473,7 +509,7 @@ impl Hid {
 
     /// A button of the HID consumer page.
     fn button(&mut self, usage: u64) -> Result<()> {
-        self.touched();
+        self.touched()?;
         for state in [1, 2] {
             let payload = Dict::new().uint(c"usagePage", 0x0c).uint(c"usageCode", usage).uint(c"state", state);
             self.send(c"IndigoButtonEvent", payload)?;
@@ -562,6 +598,7 @@ impl Hid {
         let composed = std::mem::take(&mut self.composed);
         if let Some(keys) = hangul_keys(text) {
             if self.select(Language::Korean)? {
+                self.open = unfinished(text);
                 return match composed.strip_prefix(keys.as_slice()) {
                     // The last consonant moved on to the next syllable, which is composed now.
                     Some(rest) => {
@@ -573,6 +610,7 @@ impl Hid {
             }
         }
         self.retype(&composed, &[])?;
+        self.open = self.open.saturating_sub(composed.len());
         let hangul = |c: char| hangul_keys(c.encode_utf8(&mut [0; 4])).is_some();
         if !text.chars().all(|c| us_key(c).is_some() || hangul(c)) {
             return self.paste(text);
@@ -593,6 +631,7 @@ impl Hid {
                 let keys = us_key(c).map(|k| vec![k]).or_else(|| hangul_keys(c.encode_utf8(&mut [0; 4])));
                 self.type_keys(&keys.unwrap_or_default())?;
             }
+            self.open = unfinished(run);
         }
         Ok(())
     }
@@ -607,6 +646,7 @@ impl Hid {
         }
         let composed = std::mem::take(&mut self.composed);
         self.retype(&composed, &keys)?;
+        self.open = unfinished(text);
         self.composed = keys;
         Ok(())
     }
@@ -621,6 +661,7 @@ impl Hid {
     /// Through the pasteboard and Cmd-V; iOS may ask to allow it.
     fn paste(&mut self, text: &str) -> Result<()> {
         use std::io::Write;
+        self.settle()?;
         let mut child = Command::new("xcrun")
             .args(["simctl", "pbcopy", &self.sim.udid])
             .env("LC_ALL", "en_US.UTF-8")
@@ -680,6 +721,11 @@ impl Hid {
                     let (usage, held) = ios_key(name, action["shift"] == true, ctrl)
                         .ok_or_else(|| anyhow!("no {}{name} key on iOS", if ctrl { "ctrl+" } else { "" }))?;
                     self.composed.clear();
+                    match (name, held.is_empty()) {
+                        ("del", true) => self.open = self.open.saturating_sub(1), // takes back one key of it
+                        ("enter", _) => self.open = 0,                            // ends it by itself
+                        _ => self.settle()?,
+                    }
                     self.chord(&held, usage)
                 }
             },
@@ -690,7 +736,7 @@ impl Hid {
 
 #[cfg(test)]
 mod tests {
-    use super::{hangul_keys, ios_key, keyboards, neutral, us_key, COMMAND, OPTION, SHIFT};
+    use super::{hangul_keys, ios_key, keyboards, neutral, unfinished, us_key, COMMAND, OPTION, SHIFT};
 
     #[test]
     fn us_keyboard() {
@@ -746,6 +792,7 @@ mod tests {
         }
         assert_eq!(typed("한 글"), None);
         assert_eq!(typed("漢"), None);
+        assert_eq!(["조회", "값", "한 ", "한1", "한a", ""].map(unfinished), [3, 4, 0, 0, 0, 0]);
         assert!(neutral('1') && neutral(' ') && neutral('?'));
         assert!(!neutral('a') && !neutral('\\') && !neutral('한'));
     }
