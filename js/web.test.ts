@@ -11,9 +11,12 @@ const page = `<!doctype html><meta charset=utf-8><title>t</title>
 <a href="/two">Next</a><p id=out></p>`;
 const long = `<!doctype html><p>First line</p><output id=y style="position:fixed;top:0">0</output><p style="margin-top:9000px">Last line</p>
 <script>onscroll=()=>y.textContent=Math.round(scrollY)</script>`;
+const count = `<!doctype html><button onclick="this.disabled=true;once.textContent=+once.textContent+1">Once</button><output id=once>0</output>
+<button onclick="every.textContent=+every.textContent+1">Every time</button><output id=every>0</output>`;
 const server = createServer((req, res) => {
   if (req.url === "/api") return void res.writeHead(201).end('{"id":1}');
   res.setHeader("content-type", "text/html");
+  if (req.url === "/count") return void res.end(count);
   if (req.url === "/long") return void res.end(long);
   res.end(req.url === "/two" ? "<p>Second page</p>" : page);
 });
@@ -55,6 +58,14 @@ test("branches and waits", async (app) => {
   assert.ok(Date.now() - started >= 295);
   await assert.rejects(app.wait(0), /positive time/);
   await assert.rejects(app.alert("OK"), /for phones/);
+});
+
+test("a button pressed twice", async (app) => {
+  await app.open(`${url}/count`);
+  await app.tapTwice("Once");
+  await app.expectValue("#once", "=", "1");
+  await app.tapTwice("Every time");
+  await app.expectValue("#every", "=", "2");
 });
 
 test("network", async (app) => {

@@ -99,6 +99,12 @@ export class App {
     else await this.#send({ op: "tapOn", ...this.#by(target), timeout: TIMEOUT });
   }
 
+  /** Taps twice faster than the app can react, as an impatient user does. For the web and Android. */
+  async tapTwice(target: Target) {
+    if (this.platform !== "web" && this.platform !== "android") throw new Error("tapTwice is for the web and Android");
+    await this.#send({ op: "tapOn", ...this.#by(target), times: 2, timeout: TIMEOUT });
+  }
+
   /** Replaces what the field holds. */
   async fill(target: Target, value: string) {
     if (this.#direct) return void (await this.#send({ op: "fill", ...this.#by(target), value, timeout: TIMEOUT }));

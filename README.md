@@ -87,6 +87,7 @@ TAPIFY_TARGET=web node --test transfer.test.ts   # or android:<serial>, ios:<udi
 | `alert(button, saying)` | phones only: presses a button of the native alert or permission dialog in front, optionally only when it says that |
 | `inWindow(title)` · `menu("File > Save")` | desktop only: keeps to one window · picks from the menu bar |
 | `scrollDown(amount?)` · `scrollUp(amount?)` | scrolls one page (80% of the screen), or by `amount` |
+| `tapTwice(target)` | taps twice faster than the app can react, to check that a button counts once; web and Android |
 | `network(on)` | cuts the network (`false`) or puts it back: the page's on the web, the whole phone's on Android; comes back by itself when the test ends |
 | `scrollUntilVisible(target, "down" \| "up")` | scrolls page by page until the target is on screen (down unless told); fails when the content ends first |
 | `expectVisible(target)` · `expectHidden(…)` | the text or element must be on screen, or gone; waits for it |
@@ -156,7 +157,7 @@ tapify --serial emulator-5560 stop
 | `ping` | | agent version |
 | `dump` | | `UiNode[]`, text, ids, bounds and state of every visible node |
 | `find` | `text` or `id`, `timeout` (ms, default 0) | first match, one in the open before a covered one, or `null` |
-| `tapOn` | `text` or `id`, `timeout` (default 5000) | the node tapped; error if none, or if it is still covered |
+| `tapOn` | `text` or `id`, `timeout` (default 5000); `times` (default 1) to tap again before the app can react | the node tapped; error if none, or if it is still covered |
 | `tap` | `x`, `y` | |
 | `swipe` | `from:[x,y]`, `to:[x,y]`, `ms` | |
 | `longPress` | `text` or `id`, or `x` and `y`; `ms` (default 600) | |
@@ -179,7 +180,7 @@ Replies on the device socket carry `us` (microseconds spent inside the agent). `
 `text` also matches as a regex. **Checks should pass `"exact":true`**: as a regex `1.000` matches `1,000` too.
 
 A permission request ignores touches for a moment after it shows up (4 of 10 presses were lost). `tapOn` and `alert`
-press its buttons until it leaves (105 of 105); nothing else is ever pressed twice. A straight apostrophe matches the
+press its buttons until it leaves (105 of 105); nothing else is ever pressed twice unasked. A straight apostrophe matches the
 curly one in "Don’t allow".
 
 `launch`, `terminate` and `network` run through adb on the host, so they work in `call` and `stdio`, not on the device socket.
@@ -276,7 +277,7 @@ tapify --web --viewport 1100x720 stdio
 |---|---|---|
 | `goto` | `url`, `timeout` (default 30000) | waits for DOMContentLoaded |
 | `find` | `text` (+`exact`) · `id` · `selector`, `timeout` (default 0) | first match, or `null` |
-| `tapOn` (`click`) | as above, `timeout` (default 5000) | the element clicked; error if none |
+| `tapOn` (`click`) | as above, `timeout` (default 5000); `times` (default 1) to click again before the page can react | the element clicked; error if none |
 | `tap` | `x`, `y` | |
 | `fill` | as above + `value` | clears the field and puts the value in |
 | `setText` | `text` | replaces the focused field's content (same meaning as on Android) |

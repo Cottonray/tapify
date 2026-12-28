@@ -289,7 +289,9 @@ impl Page<'_> {
                 if hit.is_null() {
                     bail!("no clickable element for {q}");
                 }
-                self.click(hit["x"].as_f64().unwrap_or(0.0), hit["y"].as_f64().unwrap_or(0.0))?;
+                for _ in 0..r["times"].as_u64().unwrap_or(1).clamp(1, 10) {
+                    self.click(hit["x"].as_f64().unwrap_or(0.0), hit["y"].as_f64().unwrap_or(0.0))?;
+                }
                 Ok(hit["node"].clone())
             }
             "tap" => {

@@ -26,6 +26,7 @@ const POLL: Duration = Duration::from_millis(20);
 /// A tap that starts an activity leaves the old screen up, silent, for a while; without
 /// this the next lookup could match something on the screen we are leaving. A tap that
 /// changes nothing at all pays this once.
+const TIMES_MAX: u32 = 10;
 const REACT_MAX: Duration = Duration::from_millis(1_500);
 const REACT_POLL: Duration = Duration::from_millis(10);
 /// A permission request still there this long after a press did not take it.
@@ -39,7 +40,7 @@ enum Request {
     Ping,
     Dump,
     Find { #[serde(flatten)] by: Selector, #[serde(default)] timeout: u64 },
-    TapOn { #[serde(flatten)] by: Selector, #[serde(default = "default_timeout")] timeout: u64 },
+    TapOn { #[serde(flatten)] by: Selector, #[serde(default = "default_timeout")] timeout: u64, #[serde(default = "default_times")] times: u32 },
     Alert { button: Option<Button>, #[serde(default = "default_timeout")] timeout: u64 },
     Tap { x: f32, y: f32 },
     Swipe { from: (f32, f32), to: (f32, f32), #[serde(default = "default_swipe_ms")] ms: i64 },
@@ -70,6 +71,7 @@ fn plain(s: &str) -> std::borrow::Cow<'_, str> {
 fn default_timeout() -> u64 { 5_000 }
 fn default_swipe_ms() -> i64 { 250 }
 fn default_press_ms() -> u64 { 600 }
+fn default_times() -> u32 { 1 }
 fn default_max_swipes() -> u32 { 20 }
 
 /// Which way to look for more content: `down` reveals what is further down the page.
@@ -168,9 +170,15 @@ fn handle(ui: &Ui, req: Request) -> Result<Value, String> {
         Request::Ping => Ok(json!({ "agent": env!("CARGO_PKG_VERSION") })),
         Request::Dump => to_json(ui.dump()?),
         Request::Find { by, timeout } => to_json(wait_for(ui, &by, timeout)?),
-        Request::TapOn { by, timeout } => {
+        Request::TapOn { by, timeout, times } => {
             let node = reach(ui, &by, timeout)?;
-            press(ui, &node)?;
+            if times > 1 {
+                // On purpose faster than the app can react: this is how a button is pressed twice.
+                let (x, y) = node.bounds.center();
+                act(ui, || (0..times.min(TIMES_MAX)).try_for_each(|_| ui.tap(x, y)))?;
+            } else {
+                press(ui, &node)?;
+            }
             to_json(node)
         }
         Request::Alert { button, timeout } => alert(ui, button, Duration::from_millis(timeout)),
@@ -203,7 +211,7 @@ fn handle(ui: &Ui, req: Request) -> Result<Value, String> {
 
 /// Tap a node. A permission request ignores touches for a moment after it shows up (4 of 10
 /// presses were lost, none of an app's own dialog), so its buttons are pressed until it leaves.
-/// Nothing else is ever pressed twice: the first press may have done something.
+/// Nothing else is ever pressed twice unasked: the first press may have done something.
 fn press(ui: &Ui, node: &UiNode) -> Result<(), String> {
     let tap = |n: &UiNode| {
         let (x, y) = n.bounds.center();
