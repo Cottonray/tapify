@@ -716,6 +716,8 @@ impl Hid {
             "key" => match action["key"].as_str().unwrap_or_default() {
                 "home" => self.button(0x40),
                 "power" => self.button(0x30),
+                "volume_up" => self.button(0xe9),
+                "volume_down" => self.button(0xea),
                 name => {
                     let ctrl = action["ctrl"] == true;
                     let (usage, held) = ios_key(name, action["shift"] == true, ctrl)
