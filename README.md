@@ -87,6 +87,7 @@ TAPIFY_TARGET=web node --test transfer.test.ts   # or android:<serial>, ios:<udi
 | `alert(button, saying)` | phones only: presses a button of the native alert or permission dialog in front, optionally only when it says that |
 | `inWindow(title)` · `menu("File > Save")` | desktop only: keeps to one window · picks from the menu bar |
 | `scrollDown(amount?)` · `scrollUp(amount?)` | scrolls one page (80% of the screen), or by `amount` |
+| `network(on)` | cuts the network (`false`) or puts it back: the page's on the web, the whole phone's on Android; comes back by itself when the test ends |
 | `scrollUntilVisible(target, "down" \| "up")` | scrolls page by page until the target is on screen (down unless told); fails when the content ends first |
 | `expectVisible(target)` · `expectHidden(…)` | the text or element must be on screen, or gone; waits for it |
 | `expectValue(target, op, value)` | what the element holds must compare true: `=` `!=` `>` `>=` `<` `<=` `contains`. Amounts compare as numbers, so `$1,000` = `1000` |
@@ -168,6 +169,7 @@ tapify --serial emulator-5560 stop
 | `terminate` | `package` | |
 | `setText` | `text`, `append` (default false), `timeout` | replaces the focused field, or adds to it; waits for a field to appear |
 | `key` | `code` (Android keycode, 4 = back) | |
+| `network` | `on` (`false` · `true`) | cuts the device off every network (airplane mode, Android 11 or later), or puts it back; returns once it is so. Undone by `stop`, at the end of `stdio`, and by the next `stop` or `stdio` if this one was killed. Refused for a device adb reaches over the network |
 | `settle` | `quiet`, `max` | |
 | `quit` | | the agent releases UiAutomation and exits |
 
@@ -180,7 +182,7 @@ A permission request ignores touches for a moment after it shows up (4 of 10 pre
 press its buttons until it leaves (105 of 105); nothing else is ever pressed twice. A straight apostrophe matches the
 curly one in "Don’t allow".
 
-`launch` and `terminate` run through adb on the host, so they work in `call` and `stdio`, not on the device socket.
+`launch`, `terminate` and `network` run through adb on the host, so they work in `call` and `stdio`, not on the device socket.
 
 To ship the binary without this checkout, put the agents next to it as `agent/<abi>/libtapify_agent.so`
 (`arm64-v8a`, `x86_64`). A static Linux build needs no container:
@@ -279,6 +281,7 @@ tapify --web --viewport 1100x720 stdio
 | `fill` | as above + `value` | clears the field and puts the value in |
 | `setText` | `text` | replaces the focused field's content (same meaning as on Android) |
 | `type` | `value` | types into whatever has focus |
+| `network` | `on` (`false` · `true`) | cuts the page off the network, or puts it back; other pages keep theirs |
 | `key` | `key` (`Enter` · `Tab` · `Escape` · arrows · a single character …; `Back` goes back in history) | |
 | `select` | target as `tapOn`, `value` (option value or label) | picks an option of a `<select>` |
 | `scroll` | `direction` (`down` · `up`), `amount` (px, default 80% of the viewport height) | turns the wheel at the middle of the screen |

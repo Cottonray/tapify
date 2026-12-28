@@ -15,6 +15,8 @@ const BOOT_CLASS: &str = "tapify.Boot";
 /// For `pgrep -f`: the brackets keep it from matching the shell that carries this very pattern.
 const BOOT_PATTERN: &str = "[t]apify.Boot";
 const DIR: &str = "/data/local/tmp/tapify";
+/// There while this tool has the device offline, so a run that was killed can be undone by the next.
+const OFFLINE: &str = "/data/local/tmp/tapify/offline";
 pub const SOCKET: &str = "tapify-agent";
 
 pub struct Device {
@@ -55,6 +57,49 @@ impl Device {
         self.adb(&["push", agent_so.to_str().unwrap(), &format!("{DIR}/libtapify_agent.so")])?;
         std::fs::remove_file(dex).ok();
         Ok(())
+    }
+
+    /// Take the device off every network, or put it back. Returns once Android has no default
+    /// network left, or has one again.
+    pub fn network(&self, on: bool) -> Result<()> {
+        if !on && over_network(&self.serial) {
+            bail!("{} is reached over the network, so going offline would cut it off: use a cable or an emulator", self.serial);
+        }
+        if !on {
+            if self.offline()? {
+                return Ok(()); // already so, perhaps by the user: not ours to undo
+            }
+            self.adb(&["shell", &format!("mkdir -p {DIR} && touch {OFFLINE}")])?;
+        }
+        let out = self.adb(&["shell", &format!("cmd connectivity airplane-mode {} 2>&1", if on { "disable" } else { "enable" })])?;
+        if !out.is_empty() {
+            self.adb(&["shell", "rm", "-f", OFFLINE]).ok();
+            bail!("airplane mode needs Android 11 or later: {}", out.lines().next().unwrap_or_default());
+        }
+        let until = Instant::now() + Duration::from_secs(20);
+        while self.offline()? == on {
+            if Instant::now() > until {
+                bail!("the device is still {} after 20 s", if on { "offline" } else { "online" });
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if on {
+            self.adb(&["shell", "rm", "-f", OFFLINE])?;
+        }
+        Ok(())
+    }
+
+    /// Put the network back if this tool took it away.
+    fn restore_network(&self) -> Result<()> {
+        if self.adb(&["shell", &format!("[ -e {OFFLINE} ] && echo yes || true")])? == "yes" {
+            self.network(true)?;
+        }
+        Ok(())
+    }
+
+    fn offline(&self) -> Result<bool> {
+        let state = self.adb(&["shell", "dumpsys connectivity | grep -m1 'Active default network'"])?;
+        Ok(state.ends_with("none"))
     }
 
     /// Start the agent in the background unless one already answers. Returns a connection.
@@ -108,6 +153,7 @@ impl Device {
     /// Ask the agent to quit and wait until its process is gone, so the device's single
     /// UiAutomation slot is free for whoever comes next.
     pub fn stop(&self) -> Result<()> {
+        self.restore_network()?;
         let port = self.forward()?;
         if let Ok(mut a) = Agent::connect(port) {
             let _ = a.call(&serde_json::json!({"op": "quit"}));
@@ -169,6 +215,7 @@ impl Device {
                 Ok(Value::Null)
             }
             Some("terminate") => self.terminate(package()?).map(|_| Value::Null),
+            Some("network") => self.network(req["on"].as_bool().ok_or_else(|| anyhow!("network needs on: true or false"))?).map(|_| Value::Null),
             _ => agent.call(req),
         }
     }
@@ -211,6 +258,11 @@ pub fn serve_lines(mut handle: impl FnMut(&Value) -> Result<Value>) -> Result<()
     Ok(())
 }
 
+/// adb itself comes in over the network: `192.168.0.5:5555`, or a paired device found by mDNS.
+fn over_network(serial: &str) -> bool {
+    serial.contains(':') || serial.ends_with("._tcp")
+}
+
 /// Package names go into a device shell line, so nothing but a package name may pass.
 fn check_package(p: &str) -> Result<()> {
     let ok = p.contains('.') && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_');
@@ -219,7 +271,17 @@ fn check_package(p: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::check_package;
+    use super::{check_package, over_network};
+
+    #[test]
+    fn a_device_reached_over_the_network_is_told_apart() {
+        for wireless in ["192.168.0.5:5555", "adb-R3C-x._adb-tls-connect._tcp"] {
+            assert!(over_network(wireless), "{wireless}");
+        }
+        for wired in ["emulator-5554", "R3CX70PT6VJ"] {
+            assert!(!over_network(wired), "{wired}");
+        }
+    }
 
     #[test]
     fn package_names_only() {

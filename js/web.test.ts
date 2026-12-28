@@ -57,6 +57,15 @@ test("branches and waits", async (app) => {
   await assert.rejects(app.alert("OK"), /for phones/);
 });
 
+test("network", async (app) => {
+  await app.open(url);
+  await app.network(false);
+  await assert.rejects(app.open(`${url}/long`), /ERR_INTERNET_DISCONNECTED/);
+  await app.network(true);
+  await app.open(`${url}/long`);
+  await app.expectVisible("First line");
+});
+
 test("scrolling", async (app) => {
   await app.open(`${url}/long`);
   await app.scrollDown(300);

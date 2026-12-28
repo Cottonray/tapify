@@ -337,6 +337,12 @@ impl Page<'_> {
                 self.key(r["key"].as_str().ok_or_else(|| anyhow!("key needs key"))?)?;
                 Ok(json!({}))
             }
+            "network" => {
+                let on = r["on"].as_bool().ok_or_else(|| anyhow!("network needs on: true or false"))?;
+                self.cdp("Network.enable", json!({}))?;
+                self.cdp("Network.emulateNetworkConditions", json!({ "offline": !on, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1 }))?;
+                Ok(json!({}))
+            }
             "scroll" => {
                 self.scroll(r["direction"] == "up", r["amount"].as_f64())?;
                 Ok(json!({}))

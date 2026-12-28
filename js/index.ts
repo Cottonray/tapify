@@ -134,6 +134,12 @@ export class App {
     await this.#send({ op: "key", key: known.name, code: known.code });
   }
 
+  /** Cuts the network, or puts it back: the page's on the web, the whole phone's on Android. It comes back by itself when the test ends. */
+  async network(on: boolean) {
+    if (this.platform !== "web" && this.platform !== "android") throw new Error("network is for the web and Android");
+    await this.#send({ op: "network", on });
+  }
+
   /** Shows what is further down: one page (80% of the screen), or `amount` in the units `tap(x, y)` takes. */
   async scrollDown(amount?: number) {
     await this.#scroll("down", amount);
