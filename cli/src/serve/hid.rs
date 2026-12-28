@@ -213,6 +213,39 @@ fn us_key(c: char) -> Option<(u64, bool)> {
     })
 }
 
+const SHIFT: u64 = 0xe1;
+const OPTION: u64 = 0xe2;
+const COMMAND: u64 = 0xe3;
+
+/// A key the server names, as iOS takes it: its HID usage, and what is held with it.
+///
+/// `ctrl` is the Ctrl of Android and Windows. iOS uses Command for shortcuts and Option for moving
+/// and deleting by word. Text fields ignore Home and End, so those are Command and an arrow. There is
+/// no back key; Escape is what a keyboard has in its place.
+fn ios_key(name: &str, shift: bool, ctrl: bool) -> Option<(u64, Vec<u64>)> {
+    let word = ctrl.then_some(OPTION);
+    let (usage, with) = match name {
+        "del" => (0x2a, word),
+        "forward_del" => (0x4c, word),
+        "right" => (0x4f, word),
+        "left" => (0x50, word),
+        "down" => (0x51, word),
+        "up" => (0x52, word),
+        // With Ctrl, the start and end of the whole text.
+        "line_start" => (if ctrl { 0x52 } else { 0x50 }, Some(COMMAND)),
+        "line_end" => (if ctrl { 0x51 } else { 0x4f }, Some(COMMAND)),
+        "a" | "c" | "x" | "z" => (us_key(name.chars().next()?)?.0, ctrl.then_some(COMMAND)),
+        _ if ctrl => return None, // Command would make some of the rest shortcuts of the system
+        "enter" => (0x28, None),
+        "back" => (0x29, None),
+        "tab" => (0x2b, None),
+        "page_up" => (0x4b, None),
+        "page_down" => (0x4e, None),
+        _ => return None,
+    };
+    Some((usage, with.into_iter().chain(shift.then_some(SHIFT)).collect()))
+}
+
 pub struct Hid {
     sim: Arc<Simulator>,
     connection: Connection,
@@ -295,22 +328,17 @@ impl Hid {
         self.key(usage, false)
     }
 
+    /// Press a key while others are held. What went down comes up again, even when the press failed.
+    fn chord(&mut self, held: &[u64], usage: u64) -> Result<()> {
+        let pressed = held.iter().try_for_each(|&k| self.key(k, true)).and_then(|()| self.press(usage));
+        held.iter().rev().fold(pressed, |result, &k| result.and(self.key(k, false)))
+    }
+
     /// ASCII is typed. Anything else goes through the pasteboard and Cmd-V, because the keys of a
     /// keyboard depend on the language that happens to be selected; iOS may ask to allow the paste.
     fn text(&mut self, text: &str) -> Result<()> {
-        const SHIFT: u64 = 0xe1;
         if let Some(keys) = text.chars().map(us_key).collect::<Option<Vec<_>>>() {
-            for (usage, shifted) in keys {
-                if shifted {
-                    self.key(SHIFT, true)?;
-                }
-                let pressed = self.press(usage);
-                if shifted {
-                    self.key(SHIFT, false)?;
-                }
-                pressed?;
-            }
-            return Ok(());
+            return keys.into_iter().try_for_each(|(usage, shifted)| self.chord(if shifted { &[SHIFT] } else { &[] }, usage));
         }
         use std::io::Write;
         let mut child = Command::new("xcrun")
@@ -323,12 +351,8 @@ impl Hid {
         if !child.wait()?.success() {
             bail!("simctl pbcopy failed");
         }
-        const COMMAND: u64 = 0xe3;
         const V: u64 = 0x19;
-        self.key(COMMAND, true)?;
-        let pasted = self.press(V);
-        self.key(COMMAND, false)?;
-        pasted
+        self.chord(&[COMMAND], V)
     }
 
     pub fn perform(&mut self, action: &Value) -> Result<()> {
@@ -370,10 +394,12 @@ impl Hid {
             "key" => match action["key"].as_str().unwrap_or_default() {
                 "home" => self.button(0x40),
                 "power" => self.button(0x30),
-                "enter" => self.press(40),
-                "del" => self.press(42),
-                "tab" => self.press(43),
-                other => bail!("no {other} key on iOS"),
+                name => {
+                    let ctrl = action["ctrl"] == true;
+                    let (usage, held) = ios_key(name, action["shift"] == true, ctrl)
+                        .ok_or_else(|| anyhow!("no {}{name} key on iOS", if ctrl { "ctrl+" } else { "" }))?;
+                    self.chord(&held, usage)
+                }
             },
             other => bail!("unknown action {other}"),
         }
@@ -382,7 +408,7 @@ impl Hid {
 
 #[cfg(test)]
 mod tests {
-    use super::us_key;
+    use super::{ios_key, us_key, COMMAND, OPTION, SHIFT};
 
     #[test]
     fn us_keyboard() {
@@ -393,5 +419,31 @@ mod tests {
             assert_eq!(us_key(c), Some((usage, shift)), "{c}");
         }
         assert_eq!(us_key('\u{e9}'), None);
+    }
+
+    #[test]
+    fn keys_of_the_server() {
+        for (name, shift, ctrl, usage, held) in [
+            ("enter", false, false, 0x28, &[][..]),
+            ("back", false, false, 0x29, &[]),
+            ("tab", true, false, 0x2b, &[SHIFT]),
+            ("left", false, false, 0x50, &[]),
+            ("right", true, false, 0x4f, &[SHIFT]),
+            ("up", true, true, 0x52, &[OPTION, SHIFT]),
+            ("del", false, true, 0x2a, &[OPTION]),
+            ("forward_del", false, false, 0x4c, &[]),
+            ("line_start", false, false, 0x50, &[COMMAND]),
+            ("line_end", true, false, 0x4f, &[COMMAND, SHIFT]),
+            ("line_start", false, true, 0x52, &[COMMAND]),
+            ("line_end", false, true, 0x51, &[COMMAND]),
+            ("page_down", false, false, 0x4e, &[]),
+            ("a", false, true, 4, &[COMMAND]),
+            ("z", true, true, 29, &[COMMAND, SHIFT]),
+        ] {
+            assert_eq!(ios_key(name, shift, ctrl), Some((usage, held.to_vec())), "{name}");
+        }
+        // Command+Tab and the like belong to the system.
+        assert_eq!(ios_key("tab", false, true), None);
+        assert_eq!(ios_key("volume_up", false, false), None);
     }
 }

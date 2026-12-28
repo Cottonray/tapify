@@ -478,7 +478,11 @@ exists, the viewer keeps using the server link.
 * **Touch and screen need no helper.** Frames come from the simulator's own frame buffer and touch
   goes to its HID service, both inside this process. Needs Xcode 27 or later, which ignores the
   older Indigo messages.
-* ASCII is typed on the keyboard; other text is pasted, and iOS may ask to allow that.
+* ASCII is typed on the keyboard, in the layout the simulator has selected; other text is pasted, and iOS may ask to allow
+  that.
+* **Editing keys work as on a hardware keyboard**: arrows, Tab, Escape, Page Up/Down, both deletes, and Shift to select.
+  `ctrl` becomes what iOS uses instead: Command for select all, copy, cut and undo, Option for moving and deleting by
+  word. iOS text fields ignore Home and End, so the start and end of a line are sent as Command and an arrow.
 
 Measured on one Mac with a proxy that breaks sockets, while swiping (2026-12-21). "Longest gap" is
 the longest time without a new frame; no command failed in any row.
