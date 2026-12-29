@@ -1,4 +1,4 @@
-//! Installs an app the master sends in pieces: a zip holding one simulator `.app`.
+//! Installs an app the master sends in pieces: a zip holding one `.app` for a simulator, an `.ipa` for an iPhone.
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine;
@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const MAX_ZIP: u64 = 300 << 20;
+const MAX_ZIP: u64 = 600 << 20;
 const MAX_APP: u64 = 2 << 30;
 
 struct Upload {
@@ -25,8 +25,13 @@ impl Drop for Upload {
     }
 }
 
-#[derive(Default)]
-pub struct Installer(Option<Upload>);
+/// Takes the folder with the finished `app.zip` in it.
+type Put = fn(udid: &str, dir: &Path) -> Result<()>;
+
+pub struct Installer {
+    upload: Option<Upload>,
+    put: Put,
+}
 
 fn output(command: &mut Command) -> Result<String> {
     let out = command.output()?;
@@ -37,19 +42,27 @@ fn output(command: &mut Command) -> Result<String> {
 }
 
 impl Installer {
+    pub fn simulator() -> Self {
+        Self { upload: None, put: on_simulator }
+    }
+
+    pub fn phone() -> Self {
+        Self { upload: None, put: on_phone }
+    }
+
     pub fn perform(&mut self, udid: &str, body: &Value) -> Result<Value> {
         let id = body["id"].as_str().filter(|id| id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'));
         let id = id.ok_or_else(|| anyhow!("bad upload id"))?;
         if body["phase"] == "begin" {
             let size = body["size"].as_u64().filter(|s| (4..=MAX_ZIP).contains(s)).ok_or_else(|| anyhow!("bad app size"))?;
-            self.0 = None;
+            self.upload = None;
             let dir = std::env::temp_dir().join(format!("tapify-app-{id}"));
             fs::create_dir(&dir)?;
             let file = File::create_new(dir.join("app.zip"))?;
-            self.0 = Some(Upload { id: id.into(), dir, file, size, offset: 0 });
+            self.upload = Some(Upload { id: id.into(), dir, file, size, offset: 0 });
             return Ok(json!({"ok": true}));
         }
-        let upload = self.0.as_mut().filter(|u| u.id == id).ok_or_else(|| anyhow!("no such upload; start again"))?;
+        let upload = self.upload.as_mut().filter(|u| u.id == id).ok_or_else(|| anyhow!("no such upload; start again"))?;
         match body["phase"].as_str() {
             Some("chunk") => {
                 let data = base64::engine::general_purpose::STANDARD.decode(body["data"].as_str().unwrap_or_default())?;
@@ -60,11 +73,11 @@ impl Installer {
                 upload.offset += data.len() as u64;
             }
             Some("finish") => {
-                let upload = self.0.take().unwrap(); // removed from disk however this ends
+                let upload = self.upload.take().unwrap(); // removed from disk however this ends
                 if upload.offset != upload.size {
                     bail!("the app did not arrive completely");
                 }
-                install(udid, &upload.dir)?;
+                (self.put)(udid, &upload.dir)?;
             }
             _ => bail!("unknown phase"),
         }
@@ -72,7 +85,15 @@ impl Installer {
     }
 }
 
-fn install(udid: &str, dir: &Path) -> Result<()> {
+fn on_phone(udid: &str, dir: &Path) -> Result<()> {
+    let ipa = dir.join("app.ipa"); // devicectl goes by the extension
+    fs::rename(dir.join("app.zip"), &ipa)?;
+    output(Command::new("/usr/bin/xcrun").args(["devicectl", "device", "install", "app", "--device", udid, "--timeout", "170"]).arg(&ipa))
+        .context("devicectl install")?;
+    Ok(())
+}
+
+fn on_simulator(udid: &str, dir: &Path) -> Result<()> {
     let zip = dir.join("app.zip");
     let names = output(Command::new("/usr/bin/unzip").arg("-Z1").arg(&zip))?;
     if names.lines().any(|n| n.starts_with('/') || n.contains('\\') || n.split('/').any(|p| p == "..")) {
@@ -119,12 +140,12 @@ mod tests {
 
     #[test]
     fn pieces_must_arrive_in_order() {
-        let mut i = Installer::default();
+        let mut i = Installer::simulator();
         let id = format!("00000000-0000-4000-8000-{:012x}", std::process::id());
         i.perform("x", &json!({"id": id, "phase": "begin", "size": 8})).unwrap();
         i.perform("x", &json!({"id": id, "phase": "chunk", "offset": 0, "data": "AAAAAA=="})).unwrap();
         assert!(i.perform("x", &json!({"id": id, "phase": "chunk", "offset": 0, "data": "AAAAAA=="})).is_err());
         assert!(i.perform("x", &json!({"id": id, "phase": "finish"})).is_err());
-        assert!(i.0.is_none());
+        assert!(i.upload.is_none());
     }
 }

@@ -294,7 +294,7 @@ pub fn lend(config: &Config, slot: Arc<OnceLock<Arc<Link>>>) -> (Arc<Vec<Device>
             std::thread::spawn(move || d[index].input(&l, &inputs));
             let (d, l) = (devices.clone(), link.clone());
             std::thread::spawn(move || {
-                let mut installer = install::Installer::default();
+                let mut installer = install::Installer::simulator();
                 for (what, job) in slow {
                     let udid = &d[index].udid;
                     let result = d[index].simulator().and_then(|_| match what {

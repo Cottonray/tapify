@@ -479,7 +479,7 @@ tapify serve --config agent.json   # default: ~/.config/aiqa/agent.json
 ```
 
 ```json
-{"id": "mac-01", "tokenFile": "/path/to/token", "master": "https://server", "devices": ["<udid>"]}
+{"id": "mac-01", "tokenFile": "/path/to/token", "master": "https://server", "devices": ["<udid>"], "phones": ["<iPhone udid>"]}
 ```
 
 `devices` are simulators. `desktop` lends apps, and only the ones listed: the name people see, and the path, bundle id
@@ -493,6 +493,10 @@ or program name behind it.
 The server sends the ops of [Desktop apps](#desktop-apps), without those that look at other apps or move windows and focus.
 What it started is closed, unsaved work included, when the server starts over. On Windows, run it in the
 logged-on session.
+
+`phones` names real iPhones paired with this Mac (`xcrun devicectl list devices`), on a cable or the same Wi-Fi. The server can
+install an `.ipa` on them and nothing else: no screen, no touch. The `.ipa` must be signed for the phone (Ad Hoc or
+Enterprise).
 
 A viewer can also connect to the Mac directly. The server passes the browser's WebRTC offer down the existing link, the
 Mac answers, and frames and touches then travel over a data channel without going through the server. The Mac opens no

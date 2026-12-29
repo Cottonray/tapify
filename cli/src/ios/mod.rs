@@ -18,6 +18,7 @@ use std::cell::OnceCell;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 pub struct Ios {
@@ -287,8 +288,10 @@ fn xctestrun(products: &Path) -> Option<PathBuf> {
 }
 
 /// Run `xcrun devicectl <args>` and return its JSON output.
-fn devicectl_json(args: &[&str]) -> Result<serde_json::Value> {
-    let file = std::env::temp_dir().join(format!("tapify-devicectl-{}.json", std::process::id()));
+pub fn devicectl_json(args: &[&str]) -> Result<serde_json::Value> {
+    static CALLS: AtomicU32 = AtomicU32::new(0); // `serve` calls this from several threads
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
+    let file = std::env::temp_dir().join(format!("tapify-devicectl-{}-{call}.json", std::process::id()));
     let out = Command::new("xcrun")
         .arg("devicectl")
         .args(args)

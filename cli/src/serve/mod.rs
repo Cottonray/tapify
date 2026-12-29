@@ -13,6 +13,8 @@ mod link;
 mod net;
 mod pc;
 #[cfg(target_os = "macos")]
+mod phones;
+#[cfg(target_os = "macos")]
 mod sim;
 #[cfg(target_os = "macos")]
 mod sims;
@@ -44,6 +46,8 @@ struct Config {
     master: String,
     #[cfg(target_os = "macos")]
     udids: Vec<String>,
+    #[cfg(target_os = "macos")]
+    phones: Vec<String>,
     desktop: Option<Value>,
     #[cfg(target_os = "macos")]
     inspector: Vec<String>,
@@ -61,12 +65,13 @@ fn config(path: Option<PathBuf>) -> Result<Config> {
     let strings = |key: &str| -> Vec<String> { c[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect() };
     let mut udids = strings("devices");
     udids.extend(c["device"].as_str().map(String::from));
+    let phones = strings("phones");
     let desktop = c.get("desktop").cloned();
-    if udids.is_empty() && desktop.is_none() {
-        bail!("{}: name simulators in \"devices\" (xcrun simctl list devices) or apps in \"desktop\"", path.display());
+    if udids.is_empty() && phones.is_empty() && desktop.is_none() {
+        bail!("{}: name simulators in \"devices\" (xcrun simctl list devices), iPhones in \"phones\" (xcrun devicectl list devices) or apps in \"desktop\"", path.display());
     }
-    if !udids.is_empty() && !cfg!(target_os = "macos") {
-        bail!("{}: only a Mac has simulators to lend", path.display());
+    if !(udids.is_empty() && phones.is_empty()) && !cfg!(target_os = "macos") {
+        bail!("{}: only a Mac has simulators and iPhones to lend", path.display());
     }
     Ok(Config {
         id: text("id")?,
@@ -74,6 +79,8 @@ fn config(path: Option<PathBuf>) -> Result<Config> {
         master: text("master")?,
         #[cfg(target_os = "macos")]
         udids,
+        #[cfg(target_os = "macos")]
+        phones,
         desktop,
         #[cfg(target_os = "macos")]
         inspector: strings("inspector"),
@@ -89,10 +96,14 @@ pub fn run(path: Option<PathBuf>) -> Result<()> {
     let slot = Arc::new(OnceLock::new());
     #[cfg(target_os = "macos")]
     let (sims, mut hear, start) = sims::lend(&config, slot.clone());
+    #[cfg(target_os = "macos")]
+    let phones = phones::Phones::new(&config.phones);
+    #[cfg(target_os = "macos")]
+    let (iphones, mut ring) = (phones.clone(), phones.hear(slot.clone()));
     let lent = pc.clone();
     let inventory = move || {
         #[cfg(target_os = "macos")]
-        let sims = sims.iter().map(sims::Device::describe);
+        let sims = sims.iter().map(sims::Device::describe).chain(iphones.describe());
         #[cfg(windows)]
         let sims = std::iter::empty();
         Value::Array(sims.chain(lent.iter().map(|p| p.describe())).collect())
@@ -103,7 +114,10 @@ pub fn run(path: Option<PathBuf>) -> Result<()> {
             pc.hear(&event);
         }
         #[cfg(target_os = "macos")]
-        hear(&event);
+        {
+            hear(&event);
+            ring(&event);
+        }
     };
     let link = Link::new(config.id, config.token, &config.master, inventory(), Box::new(handler))?;
     #[cfg(target_os = "macos")]
@@ -114,6 +128,10 @@ pub fn run(path: Option<PathBuf>) -> Result<()> {
     #[cfg(target_os = "macos")]
     if !config.udids.is_empty() {
         println!("lending {} simulator(s) to {}", config.udids.len(), config.master);
+    }
+    #[cfg(target_os = "macos")]
+    if !config.phones.is_empty() {
+        println!("lending {} iPhone(s) for app installs to {}", config.phones.len(), config.master);
     }
     let l = link.clone();
     let changed = Box::new(move || l.devices(inventory()));
