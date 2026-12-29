@@ -2,7 +2,7 @@
 
 use super::direct::{Direct, Peer, Said};
 use super::link::{Codec, Event, Link, Packet};
-use super::{answer, hid, install, sim, Config};
+use super::{answer, hid, install, own_number, sim, Config};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -31,6 +31,7 @@ pub struct Device {
     watch: Mutex<(bool, bool)>,
     /// Touch waits for nothing else, so it has its own queue.
     input: Sender<Job>,
+    /// Slow work: app installs and the phone number.
     install: Sender<Job>,
     link: Arc<OnceLock<Arc<Link>>>,
     direct: Arc<OnceLock<Direct>>,
@@ -262,6 +263,7 @@ pub fn lend(config: &Config, slot: Arc<OnceLock<Arc<Link>>>) -> (Arc<Vec<Device>
                     (Some(d), "/action") => d.input.send(job(m["body"].clone())).ok(),
                     (Some(d), "/direct" | "/direct-close") => connect.send((d.index, job(m["body"].clone()))).ok(),
                     (Some(d), "/app-install") => d.install.send(job(m["body"].clone())).ok(),
+                    (Some(d), "/own-number") => d.install.send(job(json!({"ownNumber": m["body"]}))).ok(),
                     (Some(d), "/webviews") => inspect.send(job(json!({"udid": d.udid, "operation": "targets"}))).ok(),
                     (Some(d), r) if r.starts_with("/inspector/") => {
                         inspect.send(job(json!({"udid": d.udid, "operation": &r[11..], "data": m["body"]}))).ok()
@@ -282,7 +284,11 @@ pub fn lend(config: &Config, slot: Arc<OnceLock<Arc<Link>>>) -> (Arc<Vec<Device>
             std::thread::spawn(move || {
                 let mut installer = install::Installer::default();
                 for job in installs {
-                    let result = d[index].simulator().and_then(|_| installer.perform(&d[index].udid, &job.body));
+                    let udid = &d[index].udid;
+                    let result = d[index].simulator().and_then(|_| match job.body.get("ownNumber") {
+                        Some(body) => own_number::perform(udid, body),
+                        None => installer.perform(udid, &job.body),
+                    });
                     answer(&l, &job.id, result);
                 }
             });

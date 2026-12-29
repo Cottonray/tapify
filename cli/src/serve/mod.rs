@@ -11,6 +11,8 @@ mod hid;
 mod install;
 mod link;
 mod net;
+#[cfg(target_os = "macos")]
+mod own_number;
 mod pc;
 #[cfg(target_os = "macos")]
 mod sim;

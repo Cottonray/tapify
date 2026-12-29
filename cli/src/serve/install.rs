@@ -28,7 +28,7 @@ impl Drop for Upload {
 #[derive(Default)]
 pub struct Installer(Option<Upload>);
 
-fn output(command: &mut Command) -> Result<String> {
+pub fn output(command: &mut Command) -> Result<String> {
     let out = command.output()?;
     if !out.status.success() {
         bail!("{}", String::from_utf8_lossy(&out.stderr).trim());

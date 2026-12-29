@@ -470,6 +470,9 @@ Mac answers, and frames and touches then travel over a data channel without goin
 listening TCP port. The public address is found with STUN; set `"stun": "host:port"` to use your own. If no direct path
 exists, the viewer keeps using the server link.
 
+* **A simulator can be given a phone number.** It has no SIM, so the number goes on the owner's contact card. iOS then
+  suggests it in fields that ask for a phone number (`textContentType = .telephoneNumber`, `autocomplete="tel"`). No
+  app can read it without being told; that is so on a real iPhone too.
 * **The link does not lose or repeat input.** Two WebSockets carry one session. Commands and
   answers are numbered, sent on both, and kept until acknowledged; a number seen before is ignored.
   When both sockets are gone the session waits and goes on from the same place.
