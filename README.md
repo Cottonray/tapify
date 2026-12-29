@@ -502,6 +502,8 @@ exists, the viewer keeps using the server link.
 * **A simulator can be given a phone number.** It has no SIM, so the number goes on the owner's contact card. iOS then
   suggests it in fields that ask for a phone number (`textContentType = .telephoneNumber`, `autocomplete="tel"`). No
   app can read it without being told; that is so on a real iPhone too.
+* **Its status bar can name a carrier.** `/status-bar` takes `carrier` and `service` (`home` · `searching` ·
+  `unregistered`). Only the picture changes, not the connection, and a restart of the simulator clears it.
 * **The link does not lose or repeat input.** Two WebSockets carry one session. Commands and
   answers are numbered, sent on both, and kept until acknowledged; a number seen before is ignored.
   When both sockets are gone the session waits and goes on from the same place.

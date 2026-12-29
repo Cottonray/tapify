@@ -10,6 +10,7 @@ pub mod bench;
 mod helper;
 pub mod own_number;
 pub mod permission;
+pub mod status_bar;
 
 use crate::device::Agent;
 use anyhow::{anyhow, bail, Context, Result};
