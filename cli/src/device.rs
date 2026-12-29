@@ -14,7 +14,7 @@ pub const BOOT_DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/boot.dex")
 const BOOT_CLASS: &str = "tapify.Boot";
 /// For `pgrep -f`: the brackets keep it from matching the shell that carries this very pattern.
 const BOOT_PATTERN: &str = "[t]apify.Boot";
-const DIR: &str = "/data/local/tmp/tapify";
+pub const DIR: &str = "/data/local/tmp/tapify";
 /// There while this tool has the device offline, so a run that was killed can be undone by the next.
 const OFFLINE: &str = "/data/local/tmp/tapify/offline";
 pub const SOCKET: &str = "tapify-agent";
@@ -154,6 +154,7 @@ impl Device {
     /// UiAutomation slot is free for whoever comes next.
     pub fn stop(&self) -> Result<()> {
         self.restore_network()?;
+        self.restore_sim()?;
         let port = self.forward()?;
         if let Ok(mut a) = Agent::connect(port) {
             let _ = a.call(&serde_json::json!({"op": "quit"}));
@@ -216,6 +217,8 @@ impl Device {
             }
             Some("terminate") => self.terminate(package()?).map(|_| Value::Null),
             Some("network") => self.network(req["on"].as_bool().ok_or_else(|| anyhow!("network needs on: true or false"))?).map(|_| Value::Null),
+            Some("permission") => self.permission(req),
+            Some("sim") => self.sim(req),
             _ => agent.call(req),
         }
     }
@@ -264,7 +267,7 @@ fn over_network(serial: &str) -> bool {
 }
 
 /// Package names go into a device shell line, so nothing but a package name may pass.
-fn check_package(p: &str) -> Result<()> {
+pub fn check_package(p: &str) -> Result<()> {
     let ok = p.contains('.') && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_');
     if ok { Ok(()) } else { bail!("not a package name: {p:?}") }
 }

@@ -29,6 +29,7 @@ mod bench;
 mod desktop;
 mod device;
 mod ios;
+mod phone;
 #[cfg(any(target_os = "macos", windows))]
 mod serve;
 mod web;
@@ -98,13 +99,13 @@ fn main() -> Result<()> {
             Some("stop") => ios.stop()?,
             Some("call") => {
                 let req: serde_json::Value = serde_json::from_str(args.get(1).map(String::as_str).unwrap_or("{}"))?;
-                let mut a = ios.start()?;
-                println!("{}", serde_json::to_string_pretty(&a.call(&req)?)?);
+                let value = ios.host(&req).unwrap_or_else(|| ios.start()?.call(&req))?;
+                println!("{}", serde_json::to_string_pretty(&value)?);
             }
             // The agent stays up afterwards: starting it again takes seconds.
             Some("stdio") => {
                 let mut a = ios.start()?;
-                device::serve_lines(|req| a.call(req))?;
+                device::serve_lines(|req| ios.handle(&mut a, req))?;
             }
             Some("bench") => ios::bench::run(&ios, &appium, wda.as_deref(), rounds)?,
             _ => bail!("usage: tapify --udid <simulator or device> start [--app <bundle id>]|stop|call <json>|stdio|bench"),

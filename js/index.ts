@@ -24,6 +24,12 @@ export type RequestOptions = {
   contains?: string;
 };
 export type Comparison = "=" | "!=" | ">" | ">=" | "<" | "<=" | "contains" | "!contains";
+/** Some exist on one platform only (`sms`, `phone`, `overlay`: Android; `tracking`, `speech`, `reminders`: iOS); see the README. */
+export type Permission =
+  | "camera" | "microphone" | "photos" | "media" | "contacts" | "calendar" | "location" | "location-always" | "motion" | "notifications" | "all"
+  | "bluetooth" | "phone" | "sms" | "overlay" | "reminders" | "speech" | "tracking" | (string & {});
+/** An emulator's SIM. `number` has 11 digits, `operator` is the network's 5 or 6 digits (`45005`), `country` two small letters. */
+export type Sim = { number?: string; carrier?: string; operator?: string; country?: string };
 type Json = Record<string, any>;
 type Platform = "web" | "android" | "ios" | "desktop";
 
@@ -152,6 +158,24 @@ export class App {
     await this.#send({ op: "network", on });
   }
 
+  /**
+   * Phones: settles a permission of an installed app before it asks. `allow` and `deny` answer for the user, `ask` makes the app ask again.
+   * Call it before `open`: the app may be closed. A real iPhone does not take it; use `alert` there.
+   */
+  async permission(app: string, name: Permission, state: "allow" | "deny" | "ask" = "allow") {
+    if (this.platform !== "android" && this.platform !== "ios") throw new Error("permission is for phones");
+    await this.#send({ op: "permission", package: app, bundleId: app, name, state });
+  }
+
+  /**
+   * Changes the SIM and returns it as it is now. On an Android emulator apps read it, and it comes back by itself when the test ends.
+   * On an iOS simulator it takes `number` alone, which iOS then suggests in phone number fields, and which stays.
+   */
+  async sim(change: Sim = {}): Promise<Sim & { state?: string }> {
+    if (this.platform !== "android" && this.platform !== "ios") throw new Error("sim is for phones");
+    return this.#send({ op: "sim", ...change });
+  }
+
   /** Shows what is further down: one page (80% of the screen), or `amount` in the units `tap(x, y)` takes. */
   async scrollDown(amount?: number) {
     await this.#scroll("down", amount);
@@ -235,8 +259,8 @@ export class App {
     this.#child = undefined;
     if (!child || child.exitCode !== null) return;
     const gone = new Promise((resolve) => child.once("exit", resolve));
-    child.stdin.end();
-    if (!(await Promise.race([gone.then(() => true), sleep(5000, false, { ref: false })]))) child.kill();
+    child.stdin.end(); // on Android it now puts the network and the SIM back, which takes seconds
+    if (!(await Promise.race([gone.then(() => true), sleep(60_000, false, { ref: false })]))) child.kill();
   }
 
   /** Phones do these in steps; the others have an op for each. */

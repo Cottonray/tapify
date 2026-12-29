@@ -7,6 +7,9 @@
 //! the team in `TAPIFY_TEAM`; Xcode fetches the profile itself.
 
 pub mod bench;
+mod helper;
+pub mod own_number;
+pub mod permission;
 
 use crate::device::Agent;
 use anyhow::{anyhow, bail, Context, Result};
@@ -129,6 +132,27 @@ impl Ios {
             bail!("building the iOS agent failed:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         }
         xctestrun(&products).ok_or_else(|| anyhow!("xcodebuild made no .xctestrun in {}", products.display()))
+    }
+
+    /// Answer what this side does by itself; `None` when it is for the agent.
+    pub fn host(&self, req: &serde_json::Value) -> Option<Result<serde_json::Value>> {
+        match req["op"].as_str() {
+            Some("permission") if self.device => Some(Err(anyhow!(
+                "a real iPhone takes permissions from its user alone: when the app asks, press the button with alert"
+            ))),
+            Some("permission") => Some(permission::set(&self.udid, req)),
+            Some("sim") if self.device => Some(Err(anyhow!("a real iPhone's number is its owner's: it is not changed"))),
+            Some("sim") if ["carrier", "operator", "country"].iter().any(|k| !req[k].is_null()) => {
+                Some(Err(anyhow!("an iPhone app gets no carrier since iOS 16.4, so there is nothing to change: give number alone")))
+            }
+            Some("sim") => Some(own_number::perform(&self.udid, req)),
+            _ => None,
+        }
+    }
+
+    /// Answer one request, here or in the agent.
+    pub fn handle(&self, agent: &mut Agent, req: &serde_json::Value) -> Result<serde_json::Value> {
+        self.host(req).unwrap_or_else(|| agent.call(req))
     }
 
     fn connect(&self) -> Option<Agent> {

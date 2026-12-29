@@ -85,6 +85,8 @@ TAPIFY_TARGET=web node --test transfer.test.ts   # or android:<serial>, ios:<udi
 | `isVisible(target, seconds)` · `hasValue(target, op, value, seconds)` | answers true or false for an `if`, after giving the screen that long (default 3) |
 | `wait(seconds)` | lets time pass |
 | `alert(button, saying)` | phones only: presses a button of the native alert or permission dialog in front, optionally only when it says that |
+| `permission(app, name, "allow" \| "deny" \| "ask")` | phones only: settles a permission before the app asks (see [Android](#usage) and [iOS](#permissions)); call it before `open` |
+| `sim({ number, carrier, operator, country })` | emulators and simulators only: the phone number and, on Android, the carrier. Comes back by itself on Android when the test ends |
 | `inWindow(title)` · `menu("File > Save")` | desktop only: keeps to one window · picks from the menu bar |
 | `scrollDown(amount?)` · `scrollUp(amount?)` | scrolls one page (80% of the screen), or by `amount` |
 | `tapTwice(target)` | taps twice faster than the app can react, to check that a button counts once; web and Android |
@@ -162,6 +164,8 @@ tapify --serial emulator-5560 stop
 | `swipe` | `from:[x,y]`, `to:[x,y]`, `ms` | |
 | `longPress` | `text` or `id`, or `x` and `y`; `ms` (default 600) | |
 | `alert` | `button` (its name, or its position from 0), `timeout` (default 5000) | the dialog in front: `title` · `texts` · `buttons` · `package`, or `null` once the time runs out. With `button`, presses it and waits for the dialog to leave (`pressed`); error if there is no dialog or no such button |
+| `permission` | `bundleId`, `name`, `state` (`allow` · `deny` · `ask`) | simulators only: settles a permission before the app asks, and closes the app. See below |
+| `sim` | `number` | simulators only: the number on the owner's contact card, which iOS suggests in phone number fields; without `number`, only reads it. It stays. An app cannot read the number itself, nor, since iOS 16.4, the carrier |
 | `scroll` | `direction` (`down` · `up`), `amount` (px, default 80% of the screen) | |
 | `scrollTo` | `text` or `id`, `direction` (`down` · `up`), `max` pages (default 20) | the node, or `null` once the content stops moving |
 | `focused` | | the node with input focus, or `null` |
@@ -171,6 +175,8 @@ tapify --serial emulator-5560 stop
 | `setText` | `text`, `append` (default false), `timeout` | replaces the focused field, or adds to it; waits for a field to appear |
 | `key` | `code` (Android keycode, 4 = back) | |
 | `network` | `on` (`false` · `true`) | cuts the device off every network (airplane mode, Android 11 or later), or puts it back; returns once it is so. Undone by `stop`, at the end of `stdio`, and by the next `stop` or `stdio` if this one was killed. Refused for a device adb reaches over the network |
+| `permission` | `package`, `name`, `state` (`allow` · `deny` · `ask`) | settles a permission before the app asks. `name`: `camera` · `microphone` · `photos` · `media` · `contacts` · `calendar` · `location` · `location-always` · `motion` · `bluetooth` · `notifications` · `phone` · `sms` · `overlay` (drawing over other apps) · `all` the app declares, or a full name such as `android.permission.BODY_SENSORS`. `deny` is "don't ask again": the app may ask, and nothing comes up. Taking one away closes the app. Returns what was set; error if the app does not declare it |
+| `sim` | any of `number` (11 digits), `carrier`, `operator` (`45005`), `country` (`kr`) | emulators only: changes the SIM apps see and returns it with its `state`; with nothing given, only reads it. Undone like `network`. A new number takes 5 to 20 s, since Android's phone service has to read the SIM again |
 | `settle` | `quiet`, `max` | |
 | `quit` | | the agent releases UiAutomation and exits |
 
@@ -183,7 +189,12 @@ A permission request ignores touches for a moment after it shows up (4 of 10 pre
 press its buttons until it leaves (105 of 105); nothing else is ever pressed twice unasked. A straight apostrophe matches the
 curly one in "Don’t allow".
 
-`launch`, `terminate` and `network` run through adb on the host, so they work in `call` and `stdio`, not on the device socket.
+`launch`, `terminate`, `network`, `permission` and `sim` run through adb on the host, so they work in `call` and `stdio`, not on the device socket.
+
+`sim` needs an emulator image without Google Play, which has the root it uses; the number also needs the emulator's console,
+so the serial must be `emulator-<port>`. Apps get the number with a `+` in front (`+01012345678`): that is how Android reads
+this SIM. `SubscriptionInfo` keeps the carrier the emulator was built with, while `TelephonyManager` gives the new one, and
+airplane mode (`network`) brings the old network name back. A real phone's number is in its SIM card and is not touched.
 
 To ship the binary without this checkout, put the agents next to it as `agent/<abi>/libtapify_agent.so`
 (`arm64-v8a`, `x86_64`). A static Linux build needs no container:
@@ -432,6 +443,23 @@ the last button of a location request is the one that refuses, so say which butt
 tapify --udid <udid> call '{"op":"alert"}'                      # what is it asking?
 tapify --udid <udid> call '{"op":"alert","button":"Allow Once"}'
 ```
+
+### Permissions
+
+```sh
+tapify --udid <udid> call '{"op":"permission","bundleId":"com.example.app","name":"camera","state":"allow"}'
+```
+
+`name` is one of `camera` · `microphone` · `photos` · `contacts` · `calendar` · `reminders` · `motion` · `media` · `location` ·
+`location-always` · `speech` · `tracking` · `notifications`, or `all`. Checked in an app on iOS 26.2 and 27.3: each reads as
+allowed, denied or not asked, and no dialog comes up for one that is settled.
+
+`simctl privacy` alone does not get there. Its `grant all` succeeds and changes location only, it has no notifications,
+tracking or speech, and on iOS 26 an app is still asked about photos it was granted. So each is set by name, what simctl
+lacks goes into the simulator's permission database, and notifications through a small helper that is built with your Xcode
+on first use. `ask` cannot bring the question about notifications back; only installing the app anew does.
+
+A real iPhone lets nobody but its user decide: press the button with `alert`.
 
 ## Lending simulators and apps to a server — `tapify serve`
 

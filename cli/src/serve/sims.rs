@@ -2,7 +2,8 @@
 
 use super::direct::{Direct, Peer, Said};
 use super::link::{Codec, Event, Link, Packet};
-use super::{answer, hid, install, own_number, sim, Config};
+use super::{answer, hid, install, sim, Config};
+use crate::ios::{own_number, permission};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -22,6 +23,12 @@ struct Job {
 /// Instead of an action: lift the finger, if any.
 const RELEASE: &str = "release";
 
+enum Slow {
+    Install,
+    OwnNumber,
+    Permission,
+}
+
 pub struct Device {
     index: usize,
     serial: String,
@@ -31,8 +38,8 @@ pub struct Device {
     watch: Mutex<(bool, bool)>,
     /// Touch waits for nothing else, so it has its own queue.
     input: Sender<Job>,
-    /// Slow work: app installs and the phone number.
-    install: Sender<Job>,
+    /// Slow work, one at a time: app installs, permissions and the phone number.
+    slow: Sender<(Slow, Job)>,
     link: Arc<OnceLock<Arc<Link>>>,
     direct: Arc<OnceLock<Direct>>,
 }
@@ -200,8 +207,8 @@ pub fn lend(config: &Config, slot: Arc<OnceLock<Arc<Link>>>) -> (Arc<Vec<Device>
             .enumerate()
             .map(|(index, udid)| {
                 let (input, inputs) = channel();
-                let (install, installs) = channel();
-                queues.push((inputs, installs));
+                let (slow, slows) = channel();
+                queues.push((inputs, slows));
                 Device {
                     index,
                     serial: format!("ios:{udid}"),
@@ -210,7 +217,7 @@ pub fn lend(config: &Config, slot: Arc<OnceLock<Arc<Link>>>) -> (Arc<Vec<Device>
                     screen: Mutex::default(),
                     watch: Mutex::default(),
                     input,
-                    install,
+                    slow,
                     link: slot.clone(),
                     direct: direct.clone(),
                 }
@@ -262,8 +269,9 @@ pub fn lend(config: &Config, slot: Arc<OnceLock<Arc<Link>>>) -> (Arc<Vec<Device>
                     (Some(d), "/prepare") => d.input.send(job(Value::Null)).ok(),
                     (Some(d), "/action") => d.input.send(job(m["body"].clone())).ok(),
                     (Some(d), "/direct" | "/direct-close") => connect.send((d.index, job(m["body"].clone()))).ok(),
-                    (Some(d), "/app-install") => d.install.send(job(m["body"].clone())).ok(),
-                    (Some(d), "/own-number") => d.install.send(job(json!({"ownNumber": m["body"]}))).ok(),
+                    (Some(d), "/app-install") => d.slow.send((Slow::Install, job(m["body"].clone()))).ok(),
+                    (Some(d), "/own-number") => d.slow.send((Slow::OwnNumber, job(m["body"].clone()))).ok(),
+                    (Some(d), "/permission") => d.slow.send((Slow::Permission, job(m["body"].clone()))).ok(),
                     (Some(d), "/webviews") => inspect.send(job(json!({"udid": d.udid, "operation": "targets"}))).ok(),
                     (Some(d), r) if r.starts_with("/inspector/") => {
                         inspect.send(job(json!({"udid": d.udid, "operation": &r[11..], "data": m["body"]}))).ok()
@@ -277,17 +285,18 @@ pub fn lend(config: &Config, slot: Arc<OnceLock<Arc<Link>>>) -> (Arc<Vec<Device>
     let inspector = config.inspector.clone();
     let shared = devices.clone();
     let start = move |link: Arc<Link>, changed: Box<dyn Fn() + Send>| {
-        for (index, (inputs, installs)) in queues.into_iter().enumerate() {
+        for (index, (inputs, slow)) in queues.into_iter().enumerate() {
             let (d, l) = (devices.clone(), link.clone());
             std::thread::spawn(move || d[index].input(&l, &inputs));
             let (d, l) = (devices.clone(), link.clone());
             std::thread::spawn(move || {
                 let mut installer = install::Installer::default();
-                for job in installs {
+                for (what, job) in slow {
                     let udid = &d[index].udid;
-                    let result = d[index].simulator().and_then(|_| match job.body.get("ownNumber") {
-                        Some(body) => own_number::perform(udid, body),
-                        None => installer.perform(udid, &job.body),
+                    let result = d[index].simulator().and_then(|_| match what {
+                        Slow::Install => installer.perform(udid, &job.body),
+                        Slow::OwnNumber => own_number::perform(udid, &job.body),
+                        Slow::Permission => permission::set(udid, &job.body),
                     });
                     answer(&l, &job.id, result);
                 }
