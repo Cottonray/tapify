@@ -23,7 +23,7 @@ export type RequestOptions = {
   /** Text the answer must contain. */
   contains?: string;
 };
-export type Comparison = "=" | "!=" | ">" | ">=" | "<" | "<=" | "contains";
+export type Comparison = "=" | "!=" | ">" | ">=" | "<" | "<=" | "contains" | "!contains";
 type Json = Record<string, any>;
 type Platform = "web" | "android" | "ios" | "desktop";
 
@@ -47,12 +47,18 @@ function numberIn(text: string) {
 export function compare(actual: string, op: Comparison, value: string): boolean {
   const squeeze = (s: string) => s.replace(/\s/g, "");
   if (op === "contains") return squeeze(actual).includes(squeeze(value));
+  // An element with no readable text proves nothing.
+  if (op === "!contains") return !!squeeze(actual) && !squeeze(actual).includes(squeeze(value));
   const x = numberIn(actual);
   const y = AMOUNT.test(value.trim()) ? numberIn(value) : undefined;
   if (op === "=" || op === "!=") return (x !== undefined && y !== undefined ? x === y : squeeze(actual) === squeeze(value)) === (op === "=");
   if (x === undefined || y === undefined) return false;
   return op === ">" ? x > y : op === ">=" ? x >= y : op === "<" ? x < y : x <= y;
 }
+
+/** One match is enough, but `!contains` must be true of every element. */
+const holds = (held: string[], op: Comparison, value: string) =>
+  op === "!contains" ? held.length > 0 && held.every((actual) => compare(actual, op, value)) : held.some((actual) => compare(actual, op, value));
 
 export class App {
   readonly platform: Platform;
@@ -176,7 +182,7 @@ export class App {
   /** What the element holds must compare true: `expectValue("#total", ">=", "1,000")`. Waits for it. */
   async expectValue(target: Target, op: Comparison, value: string) {
     let held: string[] = [];
-    if (!(await this.#until(async () => (held = await this.#held(target)).some((actual) => compare(actual, op, value)))))
+    if (!(await this.#until(async () => holds((held = await this.#held(target)), op, value))))
       throw new Error(held.length ? `Expected ${target} ${op} ${JSON.stringify(value)}, but it holds ${JSON.stringify(held.at(-1))}` : `Expected ${target} ${op} ${JSON.stringify(value)}, but it is missing`);
   }
 
@@ -187,7 +193,7 @@ export class App {
 
   /** Whether what the element holds compares true, for an `if`. Gives it `seconds` to get there. */
   async hasValue(target: Target, op: Comparison, value: string, seconds = 3) {
-    return this.#until(async () => (await this.#held(target)).some((actual) => compare(actual, op, value)), seconds * 1000);
+    return this.#until(async () => holds(await this.#held(target), op, value), seconds * 1000);
   }
 
   /** Lets time pass. Everything else waits for the screen by itself. */

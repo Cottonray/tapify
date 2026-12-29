@@ -108,6 +108,6 @@ test("values compare as amounts or as text", () => {
     ["10,000,000", "=", "10000000", true], ["$1,000", "=", "1000", true], ["1000.50", "=", "1000.5", true],
     ["999", "<", "1,000", true], ["1000", "<", "1000", false], ["1000", "<=", "1000", true], ["-5", "<", "0", true],
     ["0012", "=", "12", false], ["110-234-567", "=", "110-234-567", true], ["Total 1,000", ">", "999", true],
-    ["1 of 3", ">", "0", false], ["Sent it", "contains", "sent", false], ["Sent  it", "=", "Sent it", true], ["5", "!=", "5", false],
+    ["1 of 3", ">", "0", false], ["Sent it", "contains", "sent", false], ["Sent it", "!contains", "sent", true], ["Sent it", "!contains", "Sent", false], [" ", "!contains", "Sent", false], ["Sent  it", "=", "Sent it", true], ["5", "!=", "5", false],
   ] as const) assert.equal(compare(actual, op, value), want, `${actual} ${op} ${value}`);
 });
