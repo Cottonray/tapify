@@ -141,6 +141,7 @@ impl Ios {
                 "a real iPhone takes permissions from its user alone: when the app asks, press the button with alert"
             ))),
             Some("permission") => Some(permission::set(&self.udid, req)),
+            Some("apps") if !self.device => Some(permission::apps(&self.udid)),
             Some("sim") if self.device => Some(Err(anyhow!("a real iPhone's number is its owner's: it is not changed"))),
             Some("sim") if ["carrier", "operator", "country"].iter().any(|k| !req[k].is_null()) => {
                 Some(Err(anyhow!("an iPhone app gets no carrier since iOS 16.4, so there is nothing to change: give number alone")))

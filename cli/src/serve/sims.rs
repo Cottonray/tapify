@@ -27,6 +27,7 @@ enum Slow {
     Install,
     OwnNumber,
     Permission,
+    Apps,
 }
 
 pub struct Device {
@@ -272,6 +273,7 @@ pub fn lend(config: &Config, slot: Arc<OnceLock<Arc<Link>>>) -> (Arc<Vec<Device>
                     (Some(d), "/app-install") => d.slow.send((Slow::Install, job(m["body"].clone()))).ok(),
                     (Some(d), "/own-number") => d.slow.send((Slow::OwnNumber, job(m["body"].clone()))).ok(),
                     (Some(d), "/permission") => d.slow.send((Slow::Permission, job(m["body"].clone()))).ok(),
+                    (Some(d), "/apps") => d.slow.send((Slow::Apps, job(Value::Null))).ok(),
                     (Some(d), "/webviews") => inspect.send(job(json!({"udid": d.udid, "operation": "targets"}))).ok(),
                     (Some(d), r) if r.starts_with("/inspector/") => {
                         inspect.send(job(json!({"udid": d.udid, "operation": &r[11..], "data": m["body"]}))).ok()
@@ -297,6 +299,7 @@ pub fn lend(config: &Config, slot: Arc<OnceLock<Arc<Link>>>) -> (Arc<Vec<Device>
                         Slow::Install => installer.perform(udid, &job.body),
                         Slow::OwnNumber => own_number::perform(udid, &job.body),
                         Slow::Permission => permission::set(udid, &job.body),
+                        Slow::Apps => permission::apps(udid),
                     });
                     answer(&l, &job.id, result);
                 }

@@ -89,6 +89,31 @@ pub fn set(udid: &str, req: &Value) -> Result<Value> {
     Ok(json!(chosen.iter().map(|(name, _)| name).collect::<Vec<_>>()))
 }
 
+/// What a permission can be set for: the apps installed here, and Safari, which asks on behalf of web pages.
+pub fn apps(udid: &str) -> Result<Value> {
+    // simctl lists them in the old property list format.
+    let list = run(
+        Command::new("/bin/sh").args(["-c", "xcrun simctl listapps \"$0\" | plutil -convert json -o - -", udid]),
+        "simctl listapps",
+    )?;
+    Ok(listed(&serde_json::from_str(&list)?))
+}
+
+fn listed(all: &Value) -> Value {
+    let mut apps: Vec<(&str, &str)> = all
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(id, app)| app["ApplicationType"] == "User" || *id == "com.apple.mobilesafari")
+        .map(|(id, app)| {
+            let named = ["CFBundleDisplayName", "CFBundleName"].iter().find_map(|k| app[k].as_str().filter(|n| !n.is_empty()));
+            (named.unwrap_or(id), id.as_str())
+        })
+        .collect();
+    apps.sort();
+    json!(apps.iter().map(|(name, id)| json!({"id": id, "name": name})).collect::<Vec<_>>())
+}
+
 fn chosen(name: &str, state: State) -> Result<Vec<(&'static str, Via)>> {
     if name == "all" {
         // iOS keeps one answer for location, so the wider of the two is enough to allow both.
@@ -135,6 +160,20 @@ mod tests {
         for bad in ["", "app", "-a.b", "a.b' OR 1", "a.b;c", "a b.c"] {
             assert!(check_bundle(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn lists_installed_apps_and_safari() {
+        let all = json!({
+            "com.example.b": {"ApplicationType": "User", "CFBundleDisplayName": "", "CFBundleName": "Bank"},
+            "com.example.a": {"ApplicationType": "User"},
+            "com.apple.mobilesafari": {"ApplicationType": "System", "CFBundleDisplayName": "Safari"},
+            "com.apple.Passbook": {"ApplicationType": "System", "CFBundleDisplayName": "Wallet"},
+        });
+        assert_eq!(
+            listed(&all),
+            json!([{"id": "com.example.b", "name": "Bank"}, {"id": "com.apple.mobilesafari", "name": "Safari"}, {"id": "com.example.a", "name": "com.example.a"}])
+        );
     }
 
     #[test]

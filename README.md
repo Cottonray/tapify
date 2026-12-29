@@ -165,6 +165,7 @@ tapify --serial emulator-5560 stop
 | `longPress` | `text` or `id`, or `x` and `y`; `ms` (default 600) | |
 | `alert` | `button` (its name, or its position from 0), `timeout` (default 5000) | the dialog in front: `title` · `texts` · `buttons` · `package`, or `null` once the time runs out. With `button`, presses it and waits for the dialog to leave (`pressed`); error if there is no dialog or no such button |
 | `permission` | `bundleId`, `name`, `state` (`allow` · `deny` · `ask`) | simulators only: settles a permission before the app asks, and closes the app. See below |
+| `apps` | – | simulators only: the installed apps and Safari, as `[{id, name}]` |
 | `sim` | `number` | simulators only: the number on the owner's contact card, which iOS suggests in phone number fields; without `number`, only reads it. It stays. An app cannot read the number itself, nor, since iOS 16.4, the carrier |
 | `scroll` | `direction` (`down` · `up`), `amount` (px, default 80% of the screen) | |
 | `scrollTo` | `text` or `id`, `direction` (`down` · `up`), `max` pages (default 20) | the node, or `null` once the content stops moving |
