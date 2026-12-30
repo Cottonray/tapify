@@ -47,6 +47,9 @@ pub struct UiNode {
     /// Drawn by a web page: a WebView, or anything inside one.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub web: bool,
+    /// A picture or an icon, by the class it reports; one on a web page counts too.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub image: bool,
     /// checked · selected · focused, as bits. Not sent; only part of the screen signature,
     /// so that toggling a switch or focusing a field counts as the screen reacting.
     #[serde(skip)]
@@ -333,6 +336,7 @@ impl Ui {
             clickable,
             covered: false,
             web: false,
+            image: false,
             state: e.bool(n, self.node_checked, &[])? as u8
                 | (e.bool(n, self.node_selected, &[])? as u8) << 1
                 | (e.bool(n, self.node_focused, &[])? as u8) << 2,
@@ -355,13 +359,16 @@ impl Ui {
         }
         let mut node = self.node(n)?;
         // Subclasses report this name too: WebView answers `getAccessibilityClassName` itself.
-        node.web = parent.is_some_and(|p| nodes[p].web) || self.char_seq(e.obj(n, self.node_class, &[])?)? == "android.webkit.WebView";
+        let class = self.char_seq(e.obj(n, self.node_class, &[])?)?;
+        node.web = parent.is_some_and(|p| nodes[p].web) || class == "android.webkit.WebView";
+        // A web page names its pictures `android.widget.Image`; Compose uses the names of the views.
+        node.image = matches!(class.as_str(), "android.widget.ImageView" | "android.widget.ImageButton" | "android.widget.Image");
         let touchable = node.clickable || e.bool(n, self.node_long_clickable, &[])? || e.bool(n, self.node_scrollable, &[])?;
         let at = nodes.len();
         places.push(Place { parent, order: e.int(n, self.node_order, &[])?, touchable, bounds: node.bounds });
         nodes.push(node);
         if let Some(buttons) = &mut buttons
-            && matches!(self.char_seq(e.obj(n, self.node_class, &[])?)?.as_str(), "android.widget.Button" | "android.widget.ImageButton")
+            && matches!(class.as_str(), "android.widget.Button" | "android.widget.ImageButton")
         {
             // Compose marks a button with an empty Button node inside the one that takes the touch.
             let mut it = Some(at);

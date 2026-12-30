@@ -167,7 +167,7 @@ tapify --serial emulator-5560 stop
 | op | arguments | reply |
 |---|---|---|
 | `ping` | | agent version |
-| `dump` | | `UiNode[]`, text, ids, bounds and state of every visible node; an input also gives its `hint`, what it shows while it is empty |
+| `dump` | | `UiNode[]`, text, ids, bounds and state of every visible node; an input also gives its `hint`, what it shows while it is empty, and a picture or icon gives `image` |
 | `find` | `text` or `id`, `timeout` (ms, default 0) | first match, one in the open before a covered one, or `null` |
 | `tapOn` | `text` or `id`, `timeout` (default 5000); `times` (default 1) to tap again before the app can react | the node tapped; error if none, or if it is still covered |
 | `tap` | `x`, `y` | |
