@@ -39,6 +39,9 @@ pub struct UiNode {
     /// all of it. Android still reports such a node as visible to the user.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub covered: bool,
+    /// Drawn by a web page: a WebView, or anything inside one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub web: bool,
     /// checked · selected · focused, as bits. Not sent; only part of the screen signature,
     /// so that toggling a switch or focusing a field counts as the screen reacting.
     #[serde(skip)]
@@ -275,6 +278,7 @@ impl Ui {
             desc: self.char_seq(e.obj(n, self.node_desc, &[])?)?,
             clickable: e.bool(n, self.node_clickable, &[])?,
             covered: false,
+            web: false,
             state: e.bool(n, self.node_checked, &[])? as u8
                 | (e.bool(n, self.node_selected, &[])? as u8) << 1
                 | (e.bool(n, self.node_focused, &[])? as u8) << 2,
@@ -295,7 +299,9 @@ impl Ui {
         if !e.bool(n, self.node_visible, &[])? {
             return Ok(());
         }
-        let node = self.node(n)?;
+        let mut node = self.node(n)?;
+        // Subclasses report this name too: WebView answers `getAccessibilityClassName` itself.
+        node.web = parent.is_some_and(|p| nodes[p].web) || self.char_seq(e.obj(n, self.node_class, &[])?)? == "android.webkit.WebView";
         let touchable = node.clickable || e.bool(n, self.node_long_clickable, &[])? || e.bool(n, self.node_scrollable, &[])?;
         let at = nodes.len();
         places.push(Place { parent, order: e.int(n, self.node_order, &[])?, touchable, bounds: node.bounds });

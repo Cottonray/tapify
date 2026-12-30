@@ -206,6 +206,9 @@ nodes `"covered": true` and `tapOn` does not touch them: the tap would land on t
 something drawn later, that takes touches, lies over all of it. Inside a web page and in Compose the drawing order is not
 reported, so nothing there is marked as covered by its own page.
 
+**Web pages inside an app.** Nodes a WebView draws carry `"web": true`, the WebView itself included, so a test can tell a
+native screen from a web page shown in the app.
+
 **Only one UiAutomation can attach per device.** While the agent runs, Appium, Maestro and `uiautomator dump` cannot
 attach, and the other way round. `stop` before using another tool. `bench` keeps this order itself.
 
