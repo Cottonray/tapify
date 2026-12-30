@@ -133,10 +133,20 @@ host: tapify ──adb forward──▶ device: @tapify-agent (abstract unix soc
 | Session | check and start the server apk | start `app_process` |
 
 Reading fast is paid for with a correctness check. Right before an action (tap, key, swipe, input) the agent takes a
-**screen fingerprint** (a hash of the visible nodes' text, ids, positions and checked/selected/focused state). After
+**screen fingerprint** (a hash of the visible nodes' text, ids, positions and checked/selected/focused state, and
+whether the keyboard is up). After
 the action it polls every 10ms until the fingerprint changes (up to 1.5s), then waits for 30ms of quiet. A tap that
 opens a screen keeps the old screen up while the new one is slow to appear; without this the next find could match the
 same text on the screen that is leaving. A tap that changes nothing pays that 1.5s once.
+
+**Window animations are waited for only before a touch.** `UiAutomation.injectInputEvent(event, sync)` holds on until every
+window animation is over, also after the finger is up, so on a phone with its default settings a back press alone took
+0.6 to 1.0s. The agent uses the variant that does not (Android 11 and later); the next find reads the new screen while it
+is still moving. A touch does need the screen at rest: while a window slides in, Android reports all its nodes off by one
+fixed amount (80px of 1080, for 0.4s), and the old order, find first and then wait inside the tap, pressed beside small
+buttons. So `tapOn` waits for the animations first, then asks the app itself where the node is, not the cache, and looks
+again if a view around it that is as wide as the screen does not start at its edge. A `tap` or `swipe` by coordinates waits for the
+animations too.
 
 Text matching follows Maestro's rules: text or content description equal, or a regex that
 matches **the whole** string. Input goes in with `ACTION_SET_TEXT`, so any language goes in as is.
@@ -240,6 +250,19 @@ on the next find. That is why the comparison is on the scenario total, not on si
 9,199ms · tapify 3,187ms · **2.9x**; session start 3,622ms · 220ms · **16.5x**. That screen is 720x1600 at density 320,
 where Settings opens with "Display" below the fold and the bench stops with `tapOn Display: not found`. It ran at
 `wm density 240`, for both sides.
+
+2026-12-30, 0.6.16 against 0.6.17 without Appium, same Mac (M3 Ultra) and emulator (Android 14, arm64), the steps of `bench`,
+two alternating runs of 5 rounds each, sums of the step medians:
+
+| | 0.6.16 | 0.6.17 |
+|---|---|---|
+| Animations on (the default), up to the search field | 2,777 / 3,648ms | 1,666 / 1,879ms |
+| Animations on, whole scenario | fails: the search field refuses the text | 3,338 / 3,588ms |
+| Animations off, whole scenario | 2,074 / 1,967ms | 1,618 / 1,659ms |
+| Animations on, a small button tapped while its screen slides in | 25 of 28 | 40 of 40 |
+
+The check before a tap is not free: on a screen already at rest a `tapOn` takes about 30ms longer than before (64 → 98ms on
+a web page).
 
 ## Not there yet
 

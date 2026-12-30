@@ -28,6 +28,13 @@ const POLL: Duration = Duration::from_millis(20);
 /// changes nothing at all pays this once.
 const TIMES_MAX: u32 = 10;
 const REACT_MAX: Duration = Duration::from_millis(1_500);
+/// How long to wait for a node to come to rest before it is touched. One that never does (a
+/// ticker) is touched where it is.
+const REST_MAX: Duration = Duration::from_millis(3_000);
+/// Asking to wait for animations takes about a frame when there are none.
+const NO_ANIMATION: Duration = Duration::from_millis(40);
+/// A window that still sticks out of the screen after this long is meant to.
+const ARRIVE_MAX: Duration = Duration::from_millis(1_500);
 const REACT_POLL: Duration = Duration::from_millis(10);
 /// A permission request still there this long after a press did not take it.
 const PRESS_AGAIN: Duration = Duration::from_millis(500);
@@ -175,14 +182,14 @@ fn handle(ui: &Ui, req: Request) -> Result<Value, String> {
             if times > 1 {
                 // On purpose faster than the app can react: this is how a button is pressed twice.
                 let (x, y) = node.bounds.center();
-                act(ui, || (0..times.min(TIMES_MAX)).try_for_each(|_| ui.tap(x, y)))?;
+                act(ui, || (0..times.min(TIMES_MAX)).try_for_each(|_| ui.tap(x, y, false)))?;
             } else {
                 press(ui, &node)?;
             }
             to_json(node)
         }
         Request::Alert { button, timeout } => alert(ui, button, Duration::from_millis(timeout)),
-        Request::Tap { x, y } => act(ui, || ui.tap(x, y)).map(|_| Value::Null),
+        Request::Tap { x, y } => act(ui, || ui.tap(x, y, true)).map(|_| Value::Null),
         Request::Swipe { from, to, ms } => act(ui, || ui.swipe(from, to, ms, 0)).map(|_| Value::Null),
         Request::LongPress { by, x, y, ms, timeout } => {
             let (x, y) = match (x, y) {
@@ -213,13 +220,13 @@ fn handle(ui: &Ui, req: Request) -> Result<Value, String> {
 /// presses were lost, none of an app's own dialog), so its buttons are pressed until it leaves.
 /// Nothing else is ever pressed twice unasked: the first press may have done something.
 fn press(ui: &Ui, node: &UiNode) -> Result<(), String> {
-    let tap = |n: &UiNode| {
+    let tap = |n: &UiNode, wait| {
         let (x, y) = n.bounds.center();
-        ui.tap(x, y)
+        ui.tap(x, y, wait)
     };
     let request = if node.package.ends_with(".permissioncontroller") { ui.alert()? } else { None };
     let Some(request) = request.filter(|a| a.places.iter().any(|n| n.id == node.id)) else {
-        return act(ui, || tap(node));
+        return act(ui, || tap(node, false));
     };
     let until = Instant::now() + LEAVE_MAX;
     let mut pressed: Option<Instant> = None;
@@ -230,7 +237,7 @@ fn press(ui: &Ui, node: &UiNode) -> Result<(), String> {
             break;
         }
         if pressed.is_none_or(|t| t.elapsed() >= PRESS_AGAIN) {
-            tap(now.places.iter().find(|n| n.id == node.id).unwrap_or(node))?;
+            tap(now.places.iter().find(|n| n.id == node.id).unwrap_or(node), true)?;
             pressed = Some(Instant::now());
         }
         std::thread::sleep(REACT_POLL);
@@ -307,9 +314,29 @@ fn scroll_to(ui: &Ui, by: &Selector, direction: Direction, max: u32) -> Result<O
     ui.find(&*pred)
 }
 
-/// The node to touch. A covered one would pass the touch on to whatever is in front of it.
+/// The node to touch, once it has come to rest. A covered one would pass the touch on to whatever is in front of it.
 fn reach(ui: &Ui, by: &Selector, timeout_ms: u64) -> Result<UiNode, String> {
-    let node = wait_for(ui, by, timeout_ms)?.ok_or("not found")?;
+    let mut node = wait_for(ui, by, timeout_ms)?.ok_or("not found")?;
+    let pred = by.matcher()?;
+    let started = Instant::now();
+    let until = started + REST_MAX;
+    let mut last = None;
+    while Instant::now() < until {
+        let Some(target) = ui.find_at(&*pred)? else {
+            std::thread::sleep(POLL);
+            continue;
+        };
+        node = target.node;
+        let asked = Instant::now();
+        ui.finish_animations()?;
+        // A node that cannot be asked for alone is at rest when two fresh reads agree.
+        let still = asked.elapsed() < NO_ANIMATION && (ui.place(target.at, &node)? == Some(node.bounds) || last == Some(node.bounds));
+        if still && (target.arrived || started.elapsed() > ARRIVE_MAX) {
+            break;
+        }
+        last = Some(node.bounds);
+        ui.forget()?;
+    }
     if node.covered { Err("covered by something in front of it".into()) } else { Ok(node) }
 }
 
