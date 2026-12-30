@@ -41,6 +41,12 @@ unsafe extern "C" {
 }
 #[link(name = "CoreVideo", kind = "framework")]
 unsafe extern "C" {
+    static kCVPixelBufferIOSurfacePropertiesKey: Ref;
+    fn CVPixelBufferCreate(a: Ref, w: usize, h: usize, format: u32, attributes: Ref, out: *mut Ref) -> i32;
+    fn CVPixelBufferLockBaseAddress(b: Ref, flags: u64) -> i32;
+    fn CVPixelBufferUnlockBaseAddress(b: Ref, flags: u64) -> i32;
+    fn CVPixelBufferGetBaseAddress(b: Ref) -> *mut c_void;
+    fn CVPixelBufferGetBytesPerRow(b: Ref) -> usize;
     fn CVPixelBufferCreateWithIOSurface(a: Ref, surface: Ref, attributes: Ref, out: *mut Ref) -> i32;
 }
 #[link(name = "CoreMedia", kind = "framework")]
@@ -102,11 +108,20 @@ impl Encoder {
     /// `pixels` is the framebuffer; what goes out is half of it (a third for JPEG), which is
     /// already more than a browser panel shows.
     pub fn new(codec: Codec, pixels: (f64, f64), points: (f64, f64), sink: Sink) -> Result<Encoder> {
-        let (divide, fourcc) = match codec {
-            Codec::H264 => (2.0, u32::from_be_bytes(*b"avc1")),
-            Codec::Jpeg => (3.0, u32::from_be_bytes(*b"jpeg")),
+        let divide = match codec {
+            Codec::H264 => 2.0,
+            Codec::Jpeg => 3.0,
         };
         let even = |v: f64| ((v / divide / 2.0).round() as i32) * 2;
+        Self::sized(codec, (even(pixels.0), even(pixels.1)), 3_200_000, points, sink)
+    }
+
+    /// `size` is what goes out, in even numbers.
+    pub fn sized(codec: Codec, size: (i32, i32), bit_rate: i32, points: (f64, f64), sink: Sink) -> Result<Encoder> {
+        let fourcc = match codec {
+            Codec::H264 => u32::from_be_bytes(*b"avc1"),
+            Codec::Jpeg => u32::from_be_bytes(*b"jpeg"),
+        };
         let output = Box::into_raw(Box::new(Output { codec, points, sink }));
         let mut session: Ref = std::ptr::null();
         // SAFETY: plain C calls; `output` outlives the session (see Drop).
@@ -116,7 +131,7 @@ impl Encoder {
                 Codec::Jpeg => std::ptr::null(),
             };
             let status = VTCompressionSessionCreate(
-                std::ptr::null(), even(pixels.0), even(pixels.1), fourcc, spec, std::ptr::null(), std::ptr::null(),
+                std::ptr::null(), size.0, size.1, fourcc, spec, std::ptr::null(), std::ptr::null(),
                 encoded, output.cast(), &mut session,
             );
             if !spec.is_null() {
@@ -137,7 +152,7 @@ impl Encoder {
                 Codec::H264 => {
                     set(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
                     set(kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
-                    number(kVTCompressionPropertyKey_AverageBitRate, 3_200_000);
+                    number(kVTCompressionPropertyKey_AverageBitRate, bit_rate);
                     number(kVTCompressionPropertyKey_ExpectedFrameRate, 60);
                     // Key frames come when a viewer needs one; this is only a backstop.
                     number(kVTCompressionPropertyKey_MaxKeyFrameInterval, 600);
@@ -162,6 +177,39 @@ impl Encoder {
             if status != 0 {
                 bail!("the framebuffer cannot be read ({status})");
             }
+            self.send(image, key)
+        }
+    }
+
+    /// Encodes a picture that `line` paints: it gets the number of a row and the row, in BGRA.
+    pub fn draw(&mut self, (w, h): (usize, usize), key: bool, line: impl Fn(usize, &mut [u32])) -> Result<()> {
+        // SAFETY: rows are written inside the locked buffer, which has `h` of them, each at least `w` pixels long.
+        unsafe {
+            let empty = CFDictionaryCreate(
+                std::ptr::null(), std::ptr::null(), std::ptr::null(), 0,
+                &raw const kCFTypeDictionaryKeyCallBacks, &raw const kCFTypeDictionaryValueCallBacks,
+            );
+            let attributes = dictionary(kCVPixelBufferIOSurfacePropertiesKey, empty);
+            let mut image: Ref = std::ptr::null();
+            let status = CVPixelBufferCreate(std::ptr::null(), w, h, u32::from_be_bytes(*b"BGRA"), attributes, &mut image);
+            CFRelease(attributes);
+            CFRelease(empty);
+            if status != 0 || CVPixelBufferLockBaseAddress(image, 0) != 0 {
+                bail!("no picture buffer ({status})");
+            }
+            let (base, stride) = (CVPixelBufferGetBaseAddress(image).cast::<u8>(), CVPixelBufferGetBytesPerRow(image));
+            for y in 0..h {
+                line(y, std::slice::from_raw_parts_mut(base.add(y * stride).cast(), w));
+            }
+            CVPixelBufferUnlockBaseAddress(image, 0);
+            self.send(image, key)
+        }
+    }
+
+    /// SAFETY: `image` is a CVPixelBuffer whose ownership is given away.
+    unsafe fn send(&mut self, image: Ref, key: bool) -> Result<()> {
+        // SAFETY: the session retains what it needs of the buffer.
+        unsafe {
             let options = if key { dictionary(kVTEncodeFrameOptionKey_ForceKeyFrame, kCFBooleanTrue) } else { std::ptr::null() };
             let now = CMTime { value: self.started.elapsed().as_micros() as i64, timescale: 1_000_000, flags: 1, epoch: 0 };
             let mut flags = 0;

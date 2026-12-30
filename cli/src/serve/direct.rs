@@ -1,4 +1,4 @@
-//! The short way: a browser and this Mac talk to each other over WebRTC, without the master between them.
+//! The short way: a browser and this machine talk to each other over WebRTC, without the master between them.
 //!
 //! The master stays in charge. It passes on the browser's offer after checking who may use the device,
 //! and it closes the connection when that ends. The browser keeps its own connection to the master and
@@ -7,12 +7,14 @@
 //! One ordered data channel. Text is JSON: actions in, replies out. A screen packet is cut into binary
 //! messages of `CHUNK` bytes; the first byte of each is 1 when more of the same packet follows.
 
-use super::link::Packet;
+use super::link::{Link, Packet};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
+use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use str0m::change::SdpOffer;
@@ -191,44 +193,106 @@ impl Peer {
     }
 }
 
-/// The browsers connected to this Mac, by the master's name for the viewer.
+/// How browsers can find this machine.
+#[derive(Clone, Default)]
+pub struct Way {
+    /// Tells us our address behind a router. Without it only the same network can connect directly.
+    pub stun: Option<String>,
+    /// Another address that leads here, and the UDP ports it passes on: for a virtual machine whose
+    /// host forwards them. One port serves one browser.
+    pub door: Option<(String, RangeInclusive<u16>)>,
+}
+
+impl Way {
+    pub fn new(config: &Value) -> Result<Way> {
+        let door = match &config["door"] {
+            Value::Null => None,
+            door => {
+                let ports = door["ports"].as_str().and_then(|p| p.split_once('-')).and_then(|(a, b)| Some(a.parse().ok()?..=b.parse().ok()?));
+                let ports = ports.ok_or_else(|| anyhow!("\"door\" needs \"ports\": \"first-last\""))?;
+                Some((door["address"].as_str().ok_or_else(|| anyhow!("\"door\" needs an \"address\""))?.to_string(), ports))
+            }
+        };
+        Ok(Way { stun: config["stun"].as_str().map(String::from), door })
+    }
+}
+
+struct Ask {
+    link: Arc<Link>,
+    id: String,
+    device: usize,
+    body: Value,
+}
+
+/// The browsers connected to this machine, by the master's name for the viewer.
 pub struct Direct {
     peers: Mutex<HashMap<String, Arc<Peer>>>,
     handler: Arc<Handler>,
     stun: Arc<OnceLock<SocketAddr>>,
+    door: Option<(String, RangeInclusive<u16>)>,
+    asks: Sender<Ask>,
 }
 
 impl Direct {
-    /// `stun` tells us our address behind a router. Without it only the same network can connect directly.
-    pub fn new(stun: Option<String>, handler: Handler) -> Direct {
+    pub fn new(way: Way, handler: Handler) -> Arc<Direct> {
         str0m::crypto::from_feature_flags().install_process_default();
         let address = Arc::new(OnceLock::new());
-        if let Some(name) = stun {
+        if let Some(name) = way.stun {
             let slot = address.clone();
             // A closed network may take long to say that the name does not exist.
             std::thread::spawn(move || {
-                use std::net::ToSocketAddrs;
                 if let Some(a) = name.to_socket_addrs().ok().and_then(|mut a| a.find(SocketAddr::is_ipv4)) {
                     slot.set(a).ok();
                 }
             });
         }
-        Direct { peers: Mutex::default(), handler: Arc::new(handler), stun: address }
+        let (asks, asked) = channel::<Ask>();
+        let direct = Arc::new(Direct { peers: Mutex::default(), handler: Arc::new(handler), stun: address, door: way.door, asks });
+        let d = direct.clone();
+        std::thread::spawn(move || {
+            for ask in asked {
+                let viewer = ask.body["viewer"].as_str().unwrap_or_default();
+                let result = match ask.body["offer"].as_str() {
+                    Some(offer) => d.accept(viewer, ask.device, offer),
+                    None => {
+                        d.close(viewer);
+                        Ok(json!({}))
+                    }
+                };
+                super::answer(&ask.link, &ask.id, result);
+            }
+        });
+        direct
+    }
+
+    /// The master's `/direct` (`viewer`, `offer`) and `/direct-close` (`viewer`), one after the other.
+    pub fn ask(&self, link: &Arc<Link>, id: &str, device: usize, body: &Value) {
+        self.asks.send(Ask { link: link.clone(), id: id.into(), device, body: body.clone() }).ok();
+    }
+
+    /// Bound to no address: a phone's hotspot gives a Mac one that receives nothing when bound to it.
+    fn socket(&self) -> std::io::Result<UdpSocket> {
+        let ports = self.door.iter().flat_map(|(_, ports)| ports.clone());
+        ports.chain([0]).map(|port| UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port))).find(Result::is_ok).unwrap_or_else(|| UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)))
     }
 
     /// Answer a browser's offer. A viewer has one connection; a new one replaces it.
-    pub fn accept(&self, viewer: &str, device: usize, offer: &str) -> Result<Value> {
+    fn accept(&self, viewer: &str, device: usize, offer: &str) -> Result<Value> {
         let offer = SdpOffer::from_sdp_string(offer).map_err(|e| anyhow!("the offer cannot be read: {e}"))?;
         // The address other machines, and browsers on this one, can reach.
         let probe = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
         probe.connect("192.0.2.1:9").map_err(|_| anyhow!("no network"))?;
-        // Bound to no address: a phone's hotspot gives this Mac one that receives nothing when bound to it.
-        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+        let socket = self.socket()?;
         let local = SocketAddr::new(probe.local_addr()?.ip(), socket.local_addr()?.port());
         let mut rtc = Rtc::builder().set_sctp_max_buffered_amount(4 * BACKLOG).build(Instant::now());
         rtc.add_local_candidate(Candidate::host(local, "udp")?);
         if let Some(public) = self.stun.get().and_then(|server| outside(&socket, *server)).filter(|a| *a != local) {
             rtc.add_local_candidate(Candidate::server_reflexive(public, local, "udp")?);
+        }
+        if let Some((name, _)) = self.door.as_ref().filter(|(_, ports)| ports.contains(&local.port())) {
+            if let Some(door) = (name.as_str(), local.port()).to_socket_addrs()?.find(SocketAddr::is_ipv4) {
+                rtc.add_local_candidate(Candidate::server_reflexive(door, local, "udp")?);
+            }
         }
         let answer = rtc.sdp_api().accept_offer(offer)?.to_sdp_string();
         let wire = Wire { rtc, channel: None, watching: false, gated: true, skipped: false, next: Instant::now() };
@@ -241,7 +305,7 @@ impl Direct {
         Ok(json!({"answer": answer}))
     }
 
-    pub fn close(&self, viewer: &str) {
+    fn close(&self, viewer: &str) {
         if let Some(p) = self.peers.lock().unwrap().remove(viewer) {
             p.close();
         }

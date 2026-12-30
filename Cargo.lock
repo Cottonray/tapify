@@ -1633,6 +1633,7 @@ dependencies = [
  "serde",
  "str0m-proto",
  "str0m-rust-crypto",
+ "str0m-wincrypto",
  "subtle",
  "time",
  "tracing",
@@ -1668,6 +1669,17 @@ dependencies = [
  "sha2",
  "str0m-proto",
  "time",
+]
+
+[[package]]
+name = "str0m-wincrypto"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f8c61998828be8dd31e00601df220b4eff97839e5027ad2a52929d1501bdae5"
+dependencies = [
+ "dimpl",
+ "str0m-proto",
+ "windows",
 ]
 
 [[package]]

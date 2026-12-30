@@ -5,13 +5,14 @@
 //! that is what sitting at the PC means. Only the main display is shown.
 
 use super::answer;
+use super::direct::{Direct, Peer, Said, Way};
 use super::link::{Codec, Link, Packet};
 use crate::desktop::keys;
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::mem::ManuallyDrop;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::{w, Interface, PWSTR};
 use windows::Win32::Graphics::Gdi::*;
@@ -26,7 +27,9 @@ use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CON
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, SM_SWAPBUTTON};
 
-const FPS: u32 = 20;
+const FPS: u32 = 30;
+/// After an input the answer on the screen is looked for this often, for this long.
+const EAGER: (Duration, Duration) = (Duration::from_millis(8), Duration::from_millis(300));
 /// Pictures are much bigger than video for the same screen.
 const PICTURE: Duration = Duration::from_millis(150);
 /// The most that is sent. A larger screen is shrunk, and positions are counted in what was sent.
@@ -66,12 +69,16 @@ struct Wanted {
     jpeg: bool,
     /// Somebody cannot draw anything until a whole picture comes.
     key: bool,
+    /// When something was last pressed or moved.
+    touched: Option<Instant>,
 }
 
 struct Job {
     id: String,
     /// Null asks for the size.
     body: Value,
+    /// The browser that asked, when it did not go through the master.
+    from: Option<Arc<Peer>>,
 }
 
 /// Instead of an action: let go of the button, if one is held.
@@ -81,35 +88,60 @@ pub struct Screen {
     wanted: Mutex<Wanted>,
     woken: Condvar,
     input: Sender<Job>,
+    direct: OnceLock<Arc<Direct>>,
 }
 
 pub struct Inputs(Receiver<Job>);
 
 impl Screen {
-    pub fn new() -> (Screen, Inputs) {
+    pub fn new(way: Way) -> (Arc<Screen>, Inputs) {
         // SAFETY: fails when it was set before, which is as good.
         let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         let (input, inputs) = channel();
-        (Screen { wanted: Mutex::default(), woken: Condvar::new(), input }, Inputs(inputs))
+        let screen = Arc::new(Screen { wanted: Mutex::default(), woken: Condvar::new(), input, direct: OnceLock::new() });
+        let s = screen.clone();
+        let heard = move |peer: &Arc<Peer>, said: Said| match said {
+            Said::Action(id, body) => drop(s.input.send(Job { id, body, from: Some(peer.clone()) })),
+            Said::KeyFrame | Said::Watch => s.key_frame(),
+            // It may have left with a button held.
+            Said::Gone => drop(s.input.send(Job { id: String::new(), body: json!(RELEASE), from: Some(peer.clone()) })),
+        };
+        screen.direct.set(Direct::new(way, Box::new(heard))).ok();
+        (screen, Inputs(inputs))
     }
 
     pub fn watch(&self, h264: bool, jpeg: bool) {
         let mut w = self.wanted.lock().unwrap();
-        *w = Wanted { h264, jpeg, key: true };
+        *w = Wanted { h264, jpeg, key: true, touched: w.touched };
         self.woken.notify_all();
     }
 
     pub fn key_frame(&self) {
         self.wanted.lock().unwrap().key = true;
+        self.woken.notify_all();
+    }
+
+    fn touched(&self) {
+        self.wanted.lock().unwrap().touched = Some(Instant::now());
+        self.woken.notify_all();
+    }
+
+    fn direct(&self) -> &Arc<Direct> {
+        self.direct.get().expect("set in new")
+    }
+
+    pub fn connect(&self, link: &Arc<Link>, id: &str, body: &Value) {
+        self.direct().ask(link, id, 0, body);
     }
 
     pub fn ask(&self, id: &str, body: Value) {
-        self.input.send(Job { id: id.into(), body }).ok();
+        self.input.send(Job { id: id.into(), body, from: None }).ok();
     }
 
     /// The master started over: nobody is watching or holding anything.
     pub fn reset(&self) {
         self.watch(false, false);
+        self.direct().close_all(); // the new master does not know them
         self.ask("", json!(RELEASE));
     }
 
@@ -129,8 +161,8 @@ impl Screen {
                 }
             }
         });
-        let l = link.clone();
-        std::thread::spawn(move || take(&l, &inputs.0));
+        let (screen, l) = (self.clone(), link.clone());
+        std::thread::spawn(move || take(&screen, &l, &inputs.0));
     }
 
     /// Sends the screen for as long as somebody watches and nothing goes wrong.
@@ -139,14 +171,17 @@ impl Screen {
         let mut pictured = Instant::now() - PICTURE;
         loop {
             let begun = Instant::now();
-            let (h264, jpeg, key) = {
+            let (linked, near, jpeg, key) = loop {
+                let near = self.direct().watched(0);
                 let mut w = self.wanted.lock().unwrap();
-                while !w.h264 && !w.jpeg {
-                    shown = None;
-                    w = self.woken.wait(w).unwrap();
+                if w.h264 || w.jpeg || near {
+                    break (w.h264, near, w.jpeg, std::mem::take(&mut w.key));
                 }
-                (w.h264, w.jpeg, std::mem::take(&mut w.key))
+                shown = None;
+                // A browser that connects by itself is not waited for under this lock.
+                drop(self.woken.wait_timeout(w, Duration::from_millis(500)).unwrap());
             };
+            let h264 = linked || near;
             let full = full_size();
             let s = match &mut shown {
                 Some(s) if s.canvas.full == full => s,
@@ -163,7 +198,10 @@ impl Screen {
                     none => none.insert(Encoder::new(s.canvas.size)?),
                 };
                 for p in e.encode(&s.canvas.last, key || fresh)? {
-                    link.video(device, &p);
+                    self.direct().video(0, &p);
+                    if linked {
+                        link.video(device, &p);
+                    }
                 }
             } else if !h264 {
                 s.encoder = None;
@@ -172,7 +210,15 @@ impl Screen {
                 (s.picture, pictured) = (false, Instant::now());
                 link.video(device, &Packet { codec: Codec::Jpeg, key: true, data: jpeg_of(&s.canvas.last, s.canvas.size)? });
             }
-            std::thread::sleep((Duration::from_secs(1) / FPS).saturating_sub(begun.elapsed()));
+            let w = self.wanted.lock().unwrap();
+            let eager = |w: &Wanted| w.touched.is_some_and(|t| t.elapsed() < EAGER.1);
+            let rest = |every: Duration| every.saturating_sub(begun.elapsed()).max(Duration::from_millis(1));
+            if eager(&w) {
+                drop(w);
+                std::thread::sleep(rest(EAGER.0));
+            } else {
+                drop(self.woken.wait_timeout_while(w, rest(Duration::from_secs(1) / FPS), |w| !w.key && !eager(w)).unwrap());
+            }
         }
     }
 }
@@ -445,19 +491,24 @@ fn jpeg_of(pixels: &[u32], (w, h): (i32, i32)) -> Result<Vec<u8>> {
 }
 
 /// Does what the master asks, one after the other.
-fn take(link: &Link, jobs: &Receiver<Job>) {
+fn take(screen: &Screen, link: &Link, jobs: &Receiver<Job>) {
     let mut hands = Hands::default();
+    let mut through_master = true;
     loop {
         match jobs.recv_timeout(Duration::from_millis(250)) {
             Ok(job) => {
+                through_master = job.from.is_none();
                 let result = if job.body == RELEASE { hands.release() } else { hands.perform(&job.body) };
-                if !job.id.is_empty() {
-                    answer(link, &job.id, result);
+                screen.touched();
+                match &job.from {
+                    _ if job.id.is_empty() => {}
+                    Some(peer) => peer.reply(&job.id, &result),
+                    None => answer(link, &job.id, result),
                 }
             }
             // The link is down with a button held. Nobody is holding it any more.
             Err(RecvTimeoutError::Timeout) => {
-                if hands.held.is_some() && link.silence() > Duration::from_secs(1) {
+                if through_master && hands.held.is_some() && link.silence() > Duration::from_secs(1) {
                     hands.release().ok();
                 }
             }

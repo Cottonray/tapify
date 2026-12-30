@@ -43,7 +43,7 @@ pub struct Device {
     /// Slow work, one at a time: app installs, permissions and the phone number.
     slow: Sender<(Slow, Job)>,
     link: Arc<OnceLock<Arc<Link>>>,
-    direct: Arc<OnceLock<Direct>>,
+    direct: Arc<OnceLock<Arc<Direct>>>,
 }
 
 impl Device {
@@ -247,9 +247,8 @@ pub fn lend(config: &Config, slot: Arc<OnceLock<Arc<Link>>>) -> (Arc<Vec<Device>
             }
         }
     };
-    direct.set(Direct::new(config.stun.clone(), Box::new(heard))).ok();
+    direct.set(Direct::new(config.way.clone(), Box::new(heard))).ok();
     let (all, browsers) = (devices.clone(), direct.clone());
-    let (connect, connections) = channel::<(usize, Job)>();
     let hear = move |event: &Event| match event {
         Event::KeyFrame => all.iter().for_each(Device::key_frame),
         Event::Reset => {
@@ -270,7 +269,9 @@ pub fn lend(config: &Config, slot: Arc<OnceLock<Arc<Link>>>) -> (Arc<Vec<Device>
                 match (named(&serial), route) {
                     (Some(d), "/prepare") => d.input.send(job(Value::Null)).ok(),
                     (Some(d), "/action") => d.input.send(job(m["body"].clone())).ok(),
-                    (Some(d), "/direct" | "/direct-close") => connect.send((d.index, job(m["body"].clone()))).ok(),
+                    (Some(d), "/direct" | "/direct-close") => {
+                        browsers.get().zip(d.link.get()).map(|(b, link)| b.ask(link, id, d.index, &m["body"]))
+                    }
                     (Some(d), "/app-install") => d.slow.send((Slow::Install, job(m["body"].clone()))).ok(),
                     (Some(d), "/own-number") => d.slow.send((Slow::OwnNumber, job(m["body"].clone()))).ok(),
                     (Some(d), "/status-bar") => d.slow.send((Slow::StatusBar, job(m["body"].clone()))).ok(),
@@ -308,21 +309,6 @@ pub fn lend(config: &Config, slot: Arc<OnceLock<Arc<Link>>>) -> (Arc<Vec<Device>
                 }
             });
         }
-        let l = link.clone();
-        std::thread::spawn(move || {
-            let direct = direct.get().unwrap();
-            for (device, job) in connections {
-                let viewer = job.body["viewer"].as_str().unwrap_or_default();
-                let result = match job.body["offer"].as_str() {
-                    Some(offer) => direct.accept(viewer, device, offer),
-                    None => {
-                        direct.close(viewer);
-                        Ok(json!({}))
-                    }
-                };
-                answer(&l, &job.id, result);
-            }
-        });
         let l = link.clone();
         std::thread::spawn(move || {
             let mut inspector = Inspector { command: inspector, child: None, waiting: Arc::default() };

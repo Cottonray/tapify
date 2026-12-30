@@ -34,6 +34,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # `tapify --desktop` on Windows: UI Automation and window messages.
 [target.'cfg(windows)'.dependencies]
 png = "0.18"
+str0m = { version = "0.26.0", default-features = false, features = ["wincrypto"] }
 windows = { version = "0.62.2", features = [
   "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Graphics_Imaging", "Win32_Media_MediaFoundation", "Win32_Networking_WinSock", "Win32_Storage_Xps", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_System_Threading", "Win32_System_Variant",
   "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",

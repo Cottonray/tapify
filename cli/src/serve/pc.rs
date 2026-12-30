@@ -4,6 +4,7 @@
 
 use super::link::{Event, Link};
 use super::answer;
+use super::direct::Way;
 #[cfg(windows)]
 use super::screen::{Inputs, Screen};
 use crate::desktop::{permissions, Desktop};
@@ -39,7 +40,7 @@ pub struct Pc {
 }
 
 impl Pc {
-    pub fn new(id: &str, config: &Value) -> Result<(Arc<Pc>, Work)> {
+    pub fn new(id: &str, config: &Value, way: Way) -> Result<(Arc<Pc>, Work)> {
         let apps = config["apps"].as_object().cloned().unwrap_or_default();
         let screen = config["screen"] == true;
         if screen && !cfg!(windows) {
@@ -48,6 +49,8 @@ impl Pc {
         if apps.is_empty() && !screen || apps.values().any(|a| !a.is_string()) {
             bail!("\"desktop\" needs \"apps\": {{\"name to show\": \"path, bundle id or program name\"}}, or \"screen\": true on Windows");
         }
+        #[cfg(not(windows))]
+        let _ = way; // only a screen is watched
         let (jobs, queue) = channel();
         let name = config["name"].as_str().unwrap_or(id).to_string();
         let pc = Arc::new(Pc {
@@ -57,8 +60,8 @@ impl Pc {
             jobs,
             #[cfg(windows)]
             screen: screen.then(|| {
-                let (screen, inputs) = Screen::new();
-                (Arc::new(screen), Mutex::new(Some(inputs)))
+                let (screen, inputs) = Screen::new(way);
+                (screen, Mutex::new(Some(inputs)))
             }),
         });
         Ok((pc.clone(), Work { pc, queue }))
@@ -101,7 +104,8 @@ impl Pc {
         about
     }
 
-    pub fn hear(&self, event: &Event) {
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    pub fn hear(&self, event: &Event, link: Option<&Arc<Link>>) {
         #[cfg(windows)]
         if let Some((screen, _)) = &self.screen {
             match event {
@@ -114,6 +118,11 @@ impl Pc {
                     match (m["id"].as_str(), path.strip_suffix(&format!("?serial={}", self.serial))) {
                         (Some(id), Some("/prepare")) => screen.ask(id, Value::Null),
                         (Some(id), Some("/action")) => screen.ask(id, m["body"].clone()),
+                        (Some(id), Some("/direct" | "/direct-close")) => {
+                            if let Some(link) = link {
+                                screen.connect(link, id, &m["body"]);
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -204,7 +213,7 @@ mod tests {
 
     #[test]
     fn only_listed_apps_and_harmless_ops_get_through() {
-        let pc = Pc::new("a", &json!({"apps": {"Form": "/x/Form.app"}})).unwrap().0;
+        let pc = Pc::new("a", &json!({"apps": {"Form": "/x/Form.app"}}), Way::default()).unwrap().0;
         assert_eq!(pc.allowed(json!({"op": "launch", "app": "Form", "args": ["-e"]})).unwrap(), json!({"op": "launch", "app": "/x/Form.app"}));
         assert_eq!(pc.allowed(json!({"op": "terminate", "app": "Mail", "force": true})).unwrap(), json!({"op": "terminate", "force": true}));
         assert!(pc.allowed(json!({"op": "launch", "app": "/x/Form.app"})).is_err());
@@ -212,7 +221,7 @@ mod tests {
         for op in ["attach", "apps", "activate", "window"] {
             assert!(pc.allowed(json!({"op": op, "app": "Form"})).is_err());
         }
-        assert!(Pc::new("a", &json!({"apps": {}})).is_err());
-        assert_eq!(Pc::new("a", &json!({"screen": true})).is_ok(), cfg!(windows));
+        assert!(Pc::new("a", &json!({"apps": {}}), Way::default()).is_err());
+        assert_eq!(Pc::new("a", &json!({"screen": true}), Way::default()).is_ok(), cfg!(windows));
     }
 }

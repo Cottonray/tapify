@@ -530,7 +530,7 @@ logged-on session.
 `"screen": true` in `desktop` lends the whole screen of a Windows PC as well, with or without `apps`. **Whoever the server
 lets in can then do everything the logged-on user can**, so lend a PC that is there to be tested on.
 
-* The main display is sent as H.264, up to 20 times a second and only when it changed, or as JPEG for browsers without a
+* The main display is sent as H.264, up to 30 times a second and only when it changed, and at once after a key or a click, or as JPEG for browsers without a
   video decoder. A screen above 1920 x 1200 is shrunk. Encoder and input are the ones Windows brings; nothing is installed.
 * Unlike the ops above this moves the real pointer and types into the window in front. Actions are `touch` (`down` ·
   `move` · `up` · `cancel`, with `button`: `left` · `right` · `middle`; a `move` with nothing held only moves the pointer), `tap`,
@@ -544,10 +544,31 @@ lets in can then do everything the logged-on user can**, so lend a PC that is th
 install an `.ipa` on them and nothing else: no screen, no touch. The `.ipa` must be signed for the phone (Ad Hoc or
 Enterprise).
 
-A viewer can also connect to the Mac directly. The server passes the browser's WebRTC offer down the existing link, the
-Mac answers, and frames and touches then travel over a data channel without going through the server. The Mac opens no
-listening TCP port. The public address is found with STUN; set `"stun": "host:port"` to use your own. If no direct path
-exists, the viewer keeps using the server link.
+`android` names Android phones and emulators that the server itself drives over adb, but whose screen this Mac should send
+to the viewer without the detour. It needs the server file of [scrcpy](https://github.com/Genymobile/scrcpy):
+
+```json
+"android": {"devices": {"<name on the server>": "emulator-5554"}, "scrcpy": "/path/to/scrcpy-server", "version": "4.1"}
+```
+
+`"keyboard": "<abstract socket>"` is optional: where an input method that is already on the device takes text that keys
+cannot type. An emulator started with `-grpc <port> -grpc-use-token` hands its frames to this Mac, whose video hardware encodes them; anything
+else is encoded on the device by scrcpy. A higher refresh rate (`-vsync-rate 240`, and `peak_refresh_rate` and
+`min_refresh_rate` in the system settings) shortens the wait for the next frame. `tapify` changes none of this itself.
+
+### Directly to the viewer
+
+A viewer can connect to the computer that has the device. The server passes the browser's WebRTC offer down the existing
+link, the computer answers, and frames and input then travel over a data channel without going through the server. No
+TCP port is opened. If no direct path exists, the viewer keeps using the server link.
+
+* The public address is found with STUN; set `"stun": "host:port"` to use your own.
+* A virtual machine behind its host can say where it is reached: `"door": {"address": "192.168.0.10", "ports": "41000-41003"}`,
+  UDP ports the host forwards to the same numbers. One port serves one viewer.
+
+From a touch in Chrome to the changed picture on its canvas, dragging a list in the Settings of an Android 720 x 1600
+emulator (2026-12-31, viewer on Wi-Fi in the same network as the Mac Studio, 16 drags): median 52 ms, 42 ms at best. Three
+of them took 106 to 137 ms, about as often as a ping on that Wi-Fi did.
 
 * **A simulator can be given a phone number.** It has no SIM, so the number goes on the owner's contact card. iOS then
   suggests it in fields that ask for a phone number (`textContentType = .telephoneNumber`, `autocomplete="tel"`). No

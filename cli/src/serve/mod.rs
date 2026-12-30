@@ -3,7 +3,9 @@
 //!
 //! The machine dials out; it opens no port. See `link` for how the connection survives trouble.
 
+mod android;
 #[cfg(target_os = "macos")]
+mod emulator;
 mod direct;
 #[cfg(target_os = "macos")]
 mod hid;
@@ -27,10 +29,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use link::{Event, Link};
 use serde_json::{json, Value};
 use std::path::PathBuf;
-#[cfg(target_os = "macos")]
-use std::sync::Arc;
-#[cfg(target_os = "macos")]
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 fn answer(link: &Link, id: &str, result: Result<Value>) {
     link.send(&match result {
@@ -53,8 +52,8 @@ struct Config {
     desktop: Option<Value>,
     #[cfg(target_os = "macos")]
     inspector: Vec<String>,
-    #[cfg(target_os = "macos")]
-    stun: Option<String>,
+    android: Option<Value>,
+    way: direct::Way,
 }
 
 fn config(path: Option<PathBuf>) -> Result<Config> {
@@ -69,7 +68,7 @@ fn config(path: Option<PathBuf>) -> Result<Config> {
     udids.extend(c["device"].as_str().map(String::from));
     let phones = strings("phones");
     let desktop = c.get("desktop").cloned();
-    if udids.is_empty() && phones.is_empty() && desktop.is_none() {
+    if udids.is_empty() && phones.is_empty() && desktop.is_none() && c.get("android").is_none() {
         bail!("{}: name simulators in \"devices\" (xcrun simctl list devices), iPhones in \"phones\" (xcrun devicectl list devices) or apps in \"desktop\"", path.display());
     }
     if !(udids.is_empty() && phones.is_empty()) && !cfg!(target_os = "macos") {
@@ -86,34 +85,37 @@ fn config(path: Option<PathBuf>) -> Result<Config> {
         desktop,
         #[cfg(target_os = "macos")]
         inspector: strings("inspector"),
-        #[cfg(target_os = "macos")]
-        stun: c["stun"].as_str().map(String::from),
+        android: c.get("android").cloned(),
+        way: direct::Way::new(&c)?,
     })
 }
 
 pub fn run(path: Option<PathBuf>) -> Result<()> {
     let config = config(path)?;
-    let (pc, work) = config.desktop.as_ref().map(|d| pc::Pc::new(&config.id, d)).transpose()?.unzip();
-    #[cfg(target_os = "macos")]
+    let (pc, work) = config.desktop.as_ref().map(|d| pc::Pc::new(&config.id, d, config.way.clone())).transpose()?.unzip();
     let slot = Arc::new(OnceLock::new());
+    let androids = config.android.as_ref().map(|a| android::Phones::new(a, config.way.clone())).transpose()?.map(Arc::new);
     #[cfg(target_os = "macos")]
     let (sims, mut hear, start) = sims::lend(&config, slot.clone());
     #[cfg(target_os = "macos")]
     let phones = phones::Phones::new(&config.phones);
     #[cfg(target_os = "macos")]
     let (iphones, mut ring) = (phones.clone(), phones.hear(slot.clone()));
-    let lent = pc.clone();
+    let (lent, near) = (pc.clone(), androids.clone());
     let inventory = move || {
         #[cfg(target_os = "macos")]
         let sims = sims.iter().map(sims::Device::describe).chain(iphones.describe());
         #[cfg(windows)]
         let sims = std::iter::empty();
-        Value::Array(sims.chain(lent.iter().map(|p| p.describe())).collect())
+        Value::Array(sims.chain(lent.iter().map(|p| p.describe())).chain(near.iter().flat_map(|a| a.describe())).collect())
     };
-    let mine = pc.clone();
+    let (mine, own) = (pc.clone(), slot.clone());
     let handler = move |event: Event| {
         if let Some(pc) = &mine {
-            pc.hear(&event);
+            pc.hear(&event, own.get());
+        }
+        if let Some(a) = &androids {
+            a.hear(&event, &own);
         }
         #[cfg(target_os = "macos")]
         {
@@ -122,7 +124,6 @@ pub fn run(path: Option<PathBuf>) -> Result<()> {
         }
     };
     let link = Link::new(config.id, config.token, &config.master, inventory(), Box::new(handler))?;
-    #[cfg(target_os = "macos")]
     slot.set(link.clone()).ok();
     if let Some(pc) = &pc {
         println!("lending {} to {}", pc.lent(), config.master);
