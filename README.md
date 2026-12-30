@@ -393,9 +393,15 @@ keeps this order itself.
   classes WebDriverAgent uses). The default tap in XCTest and WebDriverAgent waits until every animation in the app has
   stopped; tapify returns once the 10ms touch is out and leaves waiting for the new screen to the next find. Each event
   waits for the previous one to complete, so events never overlap.
-- **In exchange, `tapOn` checks the target is still.** It taps only when the position matches within 4pt across two
-  consecutive snapshots, so a screen still sliding in is not tapped at a stale spot (we hit this: right after launch
-  Settings inserts a row and the list drops 87pt). It does not wait for the sub-point tail of a spring animation.
+- **The tree is asked for directly.** `-snapshotWithError:` spends 18ms around a request that takes 33 (167 elements), so
+  the agent makes the same request to XCTest's accessibility client itself, and falls back to the public call when an
+  Xcode names it differently.
+- **In exchange, `tapOn` checks the target is still.** It asks for the frame of that one element (0.4ms) until it has
+  stayed within 4pt, so a screen still sliding in is not tapped at a stale spot (we hit this: right after launch
+  Settings inserts a row and the list drops 87pt). It does not wait for the sub-point tail of a spring animation. 50ms
+  of rest is enough on a screen nobody has touched for a second; after an input, or when the element had to be waited
+  for, it takes 120ms, because an app drops touches for a moment after a transition (Settings' search bar never took a
+  tap after 50ms).
 - **Typing also goes through the synthesizer,** at 60 characters per second (WebDriverAgent's default). XCTest's
   `typeText:` was several times slower.
 - **It steps around floating bars.** iOS 26 Settings has a search bar floating at the bottom of the screen, and it

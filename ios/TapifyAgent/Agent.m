@@ -38,9 +38,41 @@
 @protocol TapifyEventSynthesizing <NSObject>
 - (id)synthesizeEvent:(XCSynthesizedEventRecord *)event completion:(void (^)(BOOL, NSError *))completion;
 @end
+@protocol TapifyAccessibility <NSObject>
+- (id)requestSnapshotForElement:(id)element attributes:(NSArray *)attributes parameters:(NSDictionary *)parameters error:(NSError **)error;
+- (NSDictionary *)attributesForElement:(id)element attributes:(NSArray *)attributes error:(NSError **)error;
+@end
 @interface XCUIDevice (TapifyPrivate)
 - (id<TapifyEventSynthesizing>)eventSynthesizer;
+- (id<TapifyAccessibility>)accessibilityInterface;
 @end
+
+/// What a snapshot asks of every element: XCTest's own list without the size classes.
+static NSArray *SnapshotAttributes(void) {
+    static NSArray *names;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableArray *a = [NSMutableArray array];
+        for (NSString *n in @[ @"ElementBaseType", @"ElementType", @"AutomationType", @"Traits", @"Frame", @"Label", @"Value", @"Identifier",
+                               @"PlaceholderValue", @"HasNativeFocus", @"WindowDisplayId", @"WindowContextId" ])
+            [a addObject:[@"XC_kAXXCAttribute" stringByAppendingString:n]];
+        names = a;
+    });
+    return names;
+}
+
+/// XCTest's accessibility client, or nil where it lacks what is called here.
+static id<TapifyAccessibility> Accessibility(void) {
+    static id<TapifyAccessibility> client;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        XCUIDevice *device = XCUIDevice.sharedDevice;
+        id<TapifyAccessibility> c = [device respondsToSelector:@selector(accessibilityInterface)] ? device.accessibilityInterface : nil;
+        if ([c respondsToSelector:@selector(requestSnapshotForElement:attributes:parameters:error:)] &&
+            [c respondsToSelector:@selector(attributesForElement:attributes:error:)]) client = c;
+    });
+    return client;
+}
 
 static NSString *const kTypeNames[] = {
     @"Any", @"Other", @"Application", @"Group", @"Window", @"Sheet", @"Drawer", @"Alert", @"Dialog",
@@ -69,10 +101,18 @@ static BOOL Near(CGRect a, CGRect b) {
 }
 
 static NSString *AlertTitle(id<XCUIElementSnapshot> alert);
+static id<XCUIElementSnapshot> Snapshot(XCUIApplication *app, NSError **err);
 static id<XCUIElementSnapshot> FindAlert(id<XCUIElementSnapshot> s);
 
 /// A tap is a 10 ms touch; longer only makes the call slower.
 static const double kTap = 0.01;
+/// How long an element must stay in place before it is tapped: one that was there all along, and
+/// one that appeared, moved or was preceded by an input. The latter comes with a screen transition, and
+/// the app drops touches for a moment after it (Settings' search bar: 0 of 11 taps took after
+/// 50 ms, 1 of 4 after 75, 17 of 17 after 100 to 150).
+static const double kStill = 0.05, kSettled = 0.12;
+/// A screen may still be changing this long after an input, even if the element is already there.
+static const double kRecent = 1;
 
 static NSString *Str(id v) {
     if ([v isKindOfClass:NSString.class]) return v;
@@ -80,12 +120,15 @@ static NSString *Str(id v) {
     return @"";
 }
 
+typedef NS_ENUM(int, Rest) { RestUnknown, RestStill, RestMoved };
+
 @interface TapifyAgent : XCTestCase
 @end
 
 @implementation TapifyAgent {
     XCUIApplication *_app;
     XCUIApplication *_springboard; // shows the system's own alerts, such as permission requests
+    NSDate *_lastInput; // when a touch or key was last sent
     id<XCUIElementSnapshot> _lastRoot; // the snapshot waitFor found its match in
     BOOL _quit;
     int _pending; // synthesized events whose completion has not come back yet
@@ -307,19 +350,33 @@ static void Fail(NSString *fmt, ...) {
 
 - (id<XCUIElementSnapshot>)snapshot {
     NSError *err = nil;
-    id<XCUIElementSnapshot> s = [_app snapshotWithError:&err];
+    id<XCUIElementSnapshot> s = Snapshot(_app, &err);
     if (!s) Fail(@"snapshot of %@ failed: %@", _app, err.localizedDescription);
     return s;
+}
+
+/// The app's tree, asked of the accessibility client directly: -snapshotWithError: makes the
+/// same request and spends another 18 ms around it (51 ms against 33 for 167 elements).
+static id<XCUIElementSnapshot> Snapshot(XCUIApplication *app, NSError **err) {
+    @try {
+        id<TapifyAccessibility> ax = Accessibility();
+        id element = ax && app.state == XCUIApplicationStateRunningForeground ? [(id)app valueForKey:@"accessibilityElement"] : nil;
+        id result = element ? [ax requestSnapshotForElement:element attributes:SnapshotAttributes() parameters:nil error:nil] : nil;
+        id root = [result valueForKey:@"_rootElementSnapshot"];
+        if ([root conformsToProtocol:@protocol(XCUIElementSnapshot)]) return root;
+    } @catch (NSException *e) {
+        // Another Xcode may name these differently.
+    }
+    return [app snapshotWithError:err];
 }
 
 /// Snapshot and search until a visible match turns up or the time runs out. A snapshot
 /// costs tens of milliseconds, so there is no sleep between tries.
 ///
-/// `steady` (for taps) also asks that the match sit where it sat in the previous snapshot,
-/// give or take a few points: a screen that is still sliding in would otherwise take the
-/// tap at a stale position, while the sub-point tail of a spring animation is no reason to
-/// wait. This stands in for XCTest's wait-for-idle, which waits for every animation in the
-/// app.
+/// `steady` (for taps) also asks that the match stay where it is, give or take a few points: a
+/// screen that is still sliding in would otherwise take the tap at a stale position, while the
+/// sub-point tail of a spring animation is no reason to wait. This stands in for XCTest's
+/// wait-for-idle, which waits for every animation in the app.
 - (id<XCUIElementSnapshot>)waitFor:(NSDictionary *)r timeout:(double)timeout steady:(BOOL)steady {
     NSString *text = Str(r[@"text"]);
     if (!text.length) Fail(@"%@ needs text", Str(r[@"op"]));
@@ -327,8 +384,10 @@ static void Fail(NSString *fmt, ...) {
     NSString *type = Str(r[@"type"]);
     NSDate *until = [NSDate dateWithTimeIntervalSinceNow:timeout];
     CGRect last = CGRectNull;
-    do {
+    BOOL waited = NO;
+    for (;;) {
         id<XCUIElementSnapshot> root = nil;
+        BOOL moved = NO;
         @try {
             root = [self snapshot];
         } @catch (NSException *e) {
@@ -336,17 +395,56 @@ static void Fail(NSString *fmt, ...) {
         }
         if (root) {
             id<XCUIElementSnapshot> hit = [self search:root text:text exact:exact type:type screen:root.frame];
-            if (hit && (!steady || Near(hit.frame, last))) {
+            // Two snapshots that agree will do as well: a lone frame may come in other coordinates.
+            Rest rest = !hit || !steady ? RestUnknown : [self watch:hit for:waited || -_lastInput.timeIntervalSinceNow < kRecent ? kSettled : kStill until:until];
+            if (hit && (!steady || rest == RestStill || Near(hit.frame, last))) {
                 _lastRoot = root;
                 return hit;
             }
+            moved = rest == RestMoved;
+            waited |= moved || !hit;
             last = hit ? hit.frame : CGRectNull;
         }
+        if ([until timeIntervalSinceNow] <= 0) return nil;
+        if (moved) continue; // it has come to rest elsewhere: look at once
         // Back-to-back snapshots keep the app's main thread busy answering them and slow
         // down the very screen being waited for (measured: 1.6 s → 1.0 s with this pause).
         [self pause:0.05];
-    } while ([until timeIntervalSinceNow] > 0);
-    return nil;
+    }
+}
+
+/// Watch one element until it has not moved for `still` seconds. Asking for one frame takes
+/// 0.4 ms, where comparing two snapshots of the whole screen took 100. RestUnknown: it could not be asked.
+- (Rest)watch:(id<XCUIElementSnapshot>)s for:(double)still until:(NSDate *)until {
+    static NSString *const kFrame = @"XC_kAXXCAttributeFrame";
+    id element = nil;
+    @try {
+        element = Accessibility() ? [(id)s valueForKey:@"accessibilityElement"] : nil;
+    } @catch (NSException *e) {
+    }
+    if (!element) return RestUnknown;
+    CGRect first = CGRectNull, rested = CGRectNull;
+    NSDate *since = nil;
+    for (;;) {
+        NSDictionary *v = nil;
+        @try {
+            v = [Accessibility() attributesForElement:element attributes:@[ kFrame ] error:nil][kFrame];
+        } @catch (NSException *e) {
+        }
+        CGRect now;
+        if (![v isKindOfClass:NSDictionary.class] || !CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)v, &now)) return RestUnknown;
+        if (CGRectIsNull(first)) first = now;
+        if (!Near(now, rested)) {
+            if (!CGRectIsNull(rested)) still = MAX(still, kSettled);
+            rested = now;
+            since = [NSDate date];
+        } else if (-since.timeIntervalSinceNow >= still) {
+            // `first` was read a moment after the snapshot; it may have moved in between.
+            return Near(now, first) && Near(now, s.frame) ? RestStill : RestMoved;
+        }
+        if ([until timeIntervalSinceNow] <= 0) return RestMoved;
+        [self pause:0.008];
+    }
 }
 
 /// The innermost visible element whose label, identifier, value, placeholder or title is
@@ -406,7 +504,7 @@ static void Fail(NSString *fmt, ...) {
 
 /// The alert `app` is showing, or nil.
 - (id<XCUIElementSnapshot>)alertIn:(XCUIApplication *)app {
-    id<XCUIElementSnapshot> root = [app snapshotWithError:nil];
+    id<XCUIElementSnapshot> root = Snapshot(app, nil);
     return root ? FindAlert(root) : nil;
 }
 
@@ -567,6 +665,7 @@ static NSString *Plain(NSString *s) {
     __block BOOL done = NO;
     _pending++;
     __weak TapifyAgent *weakSelf = self;
+    _lastInput = [NSDate dateWithTimeIntervalSinceNow:within]; // when it will have been sent
     [[XCUIDevice.sharedDevice eventSynthesizer] synthesizeEvent:record completion:^(BOOL ok, NSError *err) {
         dispatch_async(dispatch_get_main_queue(), ^{
             TapifyAgent *me = weakSelf;
