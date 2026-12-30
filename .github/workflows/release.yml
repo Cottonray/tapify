@@ -1,5 +1,5 @@
-# Pushing the tag v1.0.0 builds every target and publishes a release that install.sh can fetch.
-# The version stays 1.0.0: moving the tag replaces the files of the release.
+# Moving the tag v1.0.0 builds the Linux and Windows files here. The macOS files are built on our own Mac, which also
+# publishes the release: GitHub rarely has a macOS runner free.
 name: release
 on:
   push:
@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 
-# Two runs of the same tag must not mix their files.
+# A moved tag replaces the run before it.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: true
@@ -32,8 +32,6 @@ jobs:
     strategy:
       matrix:
         include:
-          # Both on one machine: macOS runners are scarce, and a job that waits too long is cancelled.
-          - { target: aarch64-apple-darwin x86_64-apple-darwin, os: macos-15 }
           - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04 }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
           - { target: x86_64-pc-windows-msvc, os: windows-2025 }
@@ -70,23 +68,3 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         with: { name: "tapify-${{ matrix.target }}", path: "tapify-*.*" }
-
-  release:
-    needs: build
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with: { pattern: "tapify-*", merge-multiple: true }
-      - run: sha256sum tapify-*.tar.gz tapify-*.zip > SHA256SUMS && cat SHA256SUMS
-      - name: Publish, or replace the files of the release that is there
-        run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" --clobber tapify-*.tar.gz tapify-*.zip SHA256SUMS
-          else
-            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes tapify-*.tar.gz tapify-*.zip SHA256SUMS
-          fi
-        env:
-          GH_REPO: ${{ github.repository }}
-          GH_TOKEN: ${{ github.token }}
