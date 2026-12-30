@@ -68,3 +68,24 @@ nodeTest("a dialog as the chosen window", { skip: process.platform !== "win32" ?
     await app.close();
   }
 });
+
+nodeTest("dates and times", { skip: process.platform !== "win32" ? "the form has them on Windows only" : !form && "set TAPIFY_FORM" }, async () => {
+  const app = new App("desktop");
+  try {
+    await app.open(form!);
+    await app.expectValue("#day", "=", "2027-01-04");
+    await app.fill("#day", "2027-01-31");
+    await app.expectVisible("Day 2027-01-31");
+    await app.fill("#day", "");
+    await app.expectVisible("No day");
+    await app.fill("#day", "2028-02-29");
+    await app.expectVisible("Day 2028-02-29");
+    await app.expectValue("#day", "=", "2028-02-29");
+    await app.fill("#at", "23:59");
+    await app.expectVisible("At 23:59:00");
+    await assert.rejects(app.fill("#at", ""), /cannot be empty/);
+    await assert.rejects(app.fill("#day", "2027-02-29"), /no such date/);
+  } finally {
+    await app.close();
+  }
+});

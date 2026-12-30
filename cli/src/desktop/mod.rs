@@ -40,6 +40,9 @@ impl Rect {
     fn is_empty(self) -> bool {
         self.right <= self.left || self.bottom <= self.top
     }
+    fn has(self, x: i32, y: i32) -> bool {
+        self.left <= x && x < self.right && self.top <= y && y < self.bottom
+    }
     fn center(self) -> (i32, i32) {
         ((self.left + self.right) / 2, (self.top + self.bottom) / 2)
     }
@@ -131,7 +134,7 @@ impl Query {
         let control = n.clickable || n.editable;
         if fits(&n.text) || fits(&n.desc) {
             Some(if control { 0 } else { 2 })
-        } else if matches!(n.role.as_str(), "Button" | "CheckBox" | "RadioButton" | "MenuItem" | "Tab") && without_key(&n.text).is_some_and(fits) {
+        } else if (n.editable || matches!(n.role.as_str(), "Button" | "CheckBox" | "RadioButton" | "MenuItem" | "Tab")) && without_key(&n.text).is_some_and(fits) {
             Some(1)
         } else if fits(&n.value) {
             Some(if control { 3 } else { 2 })
@@ -161,6 +164,10 @@ impl Query {
         nodes.iter().position(own).or_else(|| {
             let label = &nodes[i];
             let next = nodes.iter().skip(i + 1).position(|n| !n.shown.is_empty() && n.editable)? + i + 1;
+            // The label may belong to a control that takes no text, and the next field is another's.
+            if nodes[i + 1..next].iter().any(|n| n.role != "StaticText" && self.rank(n).is_some()) {
+                return None;
+            }
             let near = nodes[next].bounds.top - label.bounds.bottom < 40 && nodes[next].bounds.bottom > label.bounds.top;
             (!label.clickable && near).then_some(next)
         })
@@ -168,7 +175,7 @@ impl Query {
 }
 
 /// `No(N)` without its `(N)`: where Latin letters are not part of the language, Windows writes
-/// the key that presses a button behind its name.
+/// the key that presses a button or leads to a field behind its name.
 fn without_key(name: &str) -> Option<&str> {
     let name = name.trim_end().trim_end_matches(['.', '…']);
     let (rest, key) = name.strip_suffix(')')?.rsplit_once('(')?;
@@ -422,6 +429,8 @@ impl Desktop {
                 let t = self.tree()?;
                 let _turn = self.turn()?;
                 self.os.click(window_at(&t, x, y)?, x, y, r["button"] == "right", r["count"].as_u64().unwrap_or(1) as u32)?;
+                // What is typed next is for what was clicked, not for the field written to before.
+                self.field = t.iter().filter(|n| n.editable && n.shown.has(x, y)).min_by_key(|n| n.shown.area()).cloned();
                 Ok(json!({}))
             }
             "drag" => {
@@ -682,8 +691,7 @@ fn root<E>(t: &[Node<E>], mut i: usize) -> &Node<E> {
 }
 
 fn window_at<E>(t: &[Node<E>], x: i32, y: i32) -> Result<&Node<E>> {
-    let has = |b: Rect| b.left <= x && x < b.right && b.top <= y && y < b.bottom;
-    t.iter().find(|n| n.parent.is_none() && has(n.bounds)).ok_or_else(|| anyhow!("({x}, {y}) is in none of the app's windows"))
+    t.iter().find(|n| n.parent.is_none() && n.bounds.has(x, y)).ok_or_else(|| anyhow!("({x}, {y}) is in none of the app's windows"))
 }
 
 fn point(r: &Value, x: &str, y: &str) -> Result<(i32, i32)> {
@@ -734,6 +742,18 @@ mod tests {
         assert_eq!(q(json!({"text": "Grade"})).pick(&[node("Button", "Grade(A)", 0)]), None);
         assert_eq!(q(json!({"text": "등급"})).pick(&[node("Row", "등급(A)", 0)]), None);
         assert_eq!(q(json!({"text": "저장"})).pick(&[node("Button", "저장(S)", 0), node("Button", "저장", 30)]), Some(1));
+    }
+
+    #[test]
+    fn a_field_is_found_without_the_key_behind_its_label() {
+        let t = [node("StaticText", "계좌(A)", 0), node("TextField", "계좌(A)", 0)];
+        assert_eq!(q(json!({"text": "계좌"})).field(&t), Some(1));
+    }
+
+    #[test]
+    fn a_label_of_something_else_does_not_stand_for_the_next_field() {
+        let t = [node("StaticText", "Color", 0), node("Group", "Color", 0), node("TextField", "Count", 25)];
+        assert_eq!(q(json!({"text": "Color"})).field(&t), None);
     }
 
     #[test]

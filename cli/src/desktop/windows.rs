@@ -15,7 +15,9 @@ use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+use windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
 use windows::Win32::System::Diagnostics::ToolHelp::*;
+use windows::Win32::System::Memory::{VirtualAllocEx, VirtualFreeEx, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE};
 use windows::Win32::System::Ole::{SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound};
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::Variant::{VARIANT, VT_ARRAY, VT_BSTR, VT_I4};
@@ -295,10 +297,10 @@ let first = out.len();
     pub fn press(&self, n: &Node<El>) -> Result<bool> {
         let Some(e) = &n.el.0 else { return Ok(false) };
         // Focus would bring the window forward; what is typed next is sent to the field itself.
-        if n.editable && n.role != "ComboBox" {
+        if n.editable && !matches!(n.role.as_str(), "ComboBox" | "DatePicker") {
             return Ok(true);
         }
-        if matches!(n.role.as_str(), "Window" | "ScrollView" | "Table" | "Outline" | "Menu" | "Other") {
+        if matches!(n.role.as_str(), "Window" | "ScrollView" | "Table" | "Outline" | "Menu" | "DatePicker" | "Other") {
             return Ok(false);
         }
         // A native button tells its owner it was clicked. Invoke does the same but holds the
@@ -311,7 +313,26 @@ let first = out.len();
         if n.role == "Row" && self.choose_row(n, e)? {
             return Ok(true);
         }
-        let e = e.clone();
+        // A tab chosen through UI Automation shows as chosen, but its owner is not told and
+        // shows the old page. The arrows of an up-down control do nothing at all when invoked.
+        if matches!(n.role.as_str(), "Tab" | "Button")
+            && handle(n).is_none()
+            && let Some(w) = self.around(e).filter(|w| ["systabcontrol32", "updown32"].iter().any(|c| class(*w).to_lowercase().contains(c)))
+        {
+            let (x, y) = n.shown.center();
+            post(w, WM_LBUTTONDOWN, 1, client(w, x, y))?;
+            post(w, WM_LBUTTONUP, 0, client(w, x, y))?;
+            return Ok(true);
+        }
+        match self.operate(n, e.clone()) {
+            // A native list refuses when its window is not in front.
+            Err(_) if n.role == "Row" => Ok(self.select_quietly(n)),
+            Err(_) if n.role == "StaticText" => Ok(false), // the row it is in may do
+            done => done,
+        }
+    }
+
+    fn operate(&self, n: &Node<El>, e: IUIAutomationElement) -> Result<bool> {
         unsafe {
             if let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
                 return deliver(move || p.Invoke());
@@ -335,11 +356,30 @@ let first = out.len();
         Ok(false)
     }
 
+    /// A row of a native list view, chosen through the older interface, which does not need the
+    /// window in front. It counts rows from 1.
+    fn select_quietly(&self, n: &Node<El>) -> bool {
+        let Some(row) = n.id.strip_prefix("ListViewItem-").and_then(|i| i.parse::<i32>().ok()) else { return false };
+        let Some(w) = n.el.0.as_ref().and_then(|e| self.around(e)) else { return false };
+        let mut list: *mut c_void = std::ptr::null_mut();
+        let got = unsafe { AccessibleObjectFromWindow(w, OBJID_CLIENT.0 as u32, &IAccessible::IID, &mut list) };
+        if got.is_err() || list.is_null() {
+            return false;
+        }
+        let list = unsafe { IAccessible::from_raw(list) };
+        unsafe { list.accSelect(SELFLAG_TAKESELECTION as i32, &VARIANT::from(row + 1)) }.is_ok()
+    }
+
+    /// The window of the control an element is a part of.
+    fn around(&self, e: &IUIAutomationElement) -> Option<HWND> {
+        let w = unsafe { self.uia.ControlViewWalker().ok()?.GetParentElement(e).ok()?.CurrentNativeWindowHandle() }.ok()?;
+        (!w.is_invalid()).then_some(w)
+    }
+
     /// A row of a native list box, chosen the way the box itself would: Select changes the
     /// box but does not always tell its owner.
     fn choose_row(&self, n: &Node<El>, e: &IUIAutomationElement) -> Result<bool> {
-        let list = unsafe { self.uia.ControlViewWalker()?.GetParentElement(e).and_then(|p| p.CurrentNativeWindowHandle()) };
-        let Some(w) = list.ok().filter(|w| class(*w).to_lowercase().contains("listbox")) else { return Ok(false) };
+        let Some(w) = self.around(e).filter(|w| class(*w).to_lowercase().contains("listbox")) else { return Ok(false) };
         const MANY: u32 = 0x808; // LBS_MULTIPLESEL | LBS_EXTENDEDSEL
         if unsafe { GetWindowLongW(w, GWL_STYLE) } as u32 & MANY != 0 {
             return Ok(false);
@@ -361,6 +401,9 @@ let first = out.len();
 
     /// `false` when the field does not take it, or holds something else afterwards.
     pub fn set_value(&self, n: &Node<El>, value: &str) -> Result<bool> {
+        if let Some(w) = handle(n).filter(|_| n.role == "DatePicker") {
+            return date::set(w, value).map(|_| true);
+        }
         let Some(e) = &n.el.0 else { return Ok(false) };
         unsafe {
             let Ok(p) = e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) else { return Ok(false) };
@@ -728,11 +771,16 @@ fn walk(e: IUIAutomationElement, parent: Option<usize>, depth: usize, clip: Rect
     }
     let get = |p| unsafe { e.GetCachedPropertyValue(p) }.unwrap_or_default();
     let on = |p| bool::try_from(&get(p)).unwrap_or(false);
-    let role = unsafe { e.CachedControlType() }.map_or("Other", role);
+    let mut role = unsafe { e.CachedControlType() }.map_or("Other", role);
+    let picker = unsafe { e.CachedNativeWindowHandle() }.ok().filter(|w| !w.is_invalid() && role != "Window" && class(*w).to_lowercase().contains("sysdatetimepick32"));
+    if picker.is_some() {
+        role = "DatePicker";
+    }
     let password = unsafe { e.CachedIsPassword() }.is_ok_and(|b| b.as_bool());
     let scrolls = on(UIA_ScrollVerticallyScrollablePropertyId);
     let editable = match role {
         "TextField" | "ComboBox" => !on(UIA_ValueIsReadOnlyPropertyId),
+        "DatePicker" => true,
         "TextView" => on(UIA_IsTextPatternAvailablePropertyId) && !on(UIA_ValueIsReadOnlyPropertyId),
         _ => false,
     };
@@ -745,6 +793,9 @@ fn walk(e: IUIAutomationElement, parent: Option<usize>, depth: usize, clip: Rect
     let mut value = text(&get(UIA_ValueValuePropertyId));
     if toggles {
         value = i32::try_from(&get(UIA_ToggleToggleStatePropertyId)).unwrap_or(0).to_string();
+    }
+    if let Some(w) = picker {
+        value = date::get(w).unwrap_or_default();
     }
     let s = |b: windows::core::Result<BSTR>| b.unwrap_or_default().to_string();
     let me = out.len();
@@ -765,8 +816,7 @@ fn walk(e: IUIAutomationElement, parent: Option<usize>, depth: usize, clip: Rect
         enabled: unsafe { e.CachedIsEnabled() }.is_ok_and(|b| b.as_bool()),
         focused: unsafe { e.CachedHasKeyboardFocus() }.is_ok_and(|b| b.as_bool()),
         selected: on(UIA_SelectionItemIsSelectedPropertyId),
-        clickable: role == "Link"
-            || role == "ComboBox"
+        clickable: matches!(role, "Link" | "ComboBox" | "DatePicker")
             || toggles
             || on(UIA_IsInvokePatternAvailablePropertyId)
             || on(UIA_IsSelectionItemPatternAvailablePropertyId),
@@ -1013,17 +1063,163 @@ fn client(w: HWND, x: i32, y: i32) -> isize {
     pack(p.x, p.y)
 }
 
-/// The innermost window under a screen point, and the point as that window counts it.
+/// The innermost window a click at a screen point reaches, and the point as that window counts it.
+/// Some windows let clicks through to what lies behind: a tab control beside its tabs, a frame, a label.
 fn target(top: HWND, x: i32, y: i32) -> (HWND, isize) {
     let mut w = top;
-    loop {
-        let mut p = POINT { x, y };
-        let _ = unsafe { ScreenToClient(w, &mut p) };
-        let c = unsafe { ChildWindowFromPointEx(w, p, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT) };
-        if c.is_invalid() || c == w {
-            return (w, pack(p.x, p.y));
+    'down: loop {
+        let mut c = unsafe { GetWindow(w, GW_CHILD) };
+        while let Ok(child) = c {
+            let usable = unsafe { IsWindowVisible(child).as_bool() && windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(child).as_bool() };
+            let through = || unsafe { GetWindowLongW(child, GWL_EXSTYLE) } as u32 & WS_EX_TRANSPARENT.0 != 0 || send(child, WM_NCHITTEST, 0, pack(x, y)) == HTTRANSPARENT;
+            if usable && bounds(child).has(x, y) && !through() {
+                w = child;
+                continue 'down;
+            }
+            c = unsafe { GetWindow(child, GW_HWNDNEXT) };
         }
-        w = c;
+        return (w, client(w, x, y));
+    }
+}
+
+/// The native date and time picker. UI Automation knows neither what it holds nor how to
+/// change it, and its messages take a pointer into the app's own memory.
+mod date {
+    use super::*;
+    use windows::Win32::Foundation::{HANDLE, SYSTEMTIME};
+
+    const GET: u32 = 0x1001; // DTM_GETSYSTEMTIME
+    const SET: u32 = 0x1002; // DTM_SETSYSTEMTIME
+    const SHOW_NONE: u32 = 2; // DTS_SHOWNONE
+    const TIME: u32 = 8; // the bit DTS_TIMEFORMAT adds to DTS_UPDOWN
+
+    /// A scrap of the app's memory, for the length of a message.
+    struct Scrap(HANDLE, *mut c_void);
+
+    impl Scrap {
+        fn new(w: HWND) -> Result<Scrap> {
+            unsafe {
+                let access = PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_QUERY_LIMITED_INFORMATION;
+                let p = OpenProcess(access, false, pid_of(w))?;
+                let at = VirtualAllocEx(p, None, 256, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+                if at.is_null() {
+                    let _ = CloseHandle(p);
+                    bail!("the app gave no memory");
+                }
+                Ok(Scrap(p, at))
+            }
+        }
+        fn write(&self, b: &[u8]) -> Result<()> {
+            Ok(unsafe { WriteProcessMemory(self.0, self.1, b.as_ptr().cast(), b.len(), None) }?)
+        }
+    }
+
+    impl Drop for Scrap {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = VirtualFreeEx(self.0, self.1, 0, MEM_RELEASE);
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
+    fn style(w: HWND) -> u32 {
+        unsafe { GetWindowLongW(w, GWL_STYLE) as u32 }
+    }
+
+    fn read(w: HWND, scrap: &Scrap) -> Result<Option<SYSTEMTIME>> {
+        let mut t = SYSTEMTIME::default();
+        if send(w, GET, 0, scrap.1 as isize) != 0 {
+            return Ok(None); // an optional date that is not ticked
+        }
+        unsafe { ReadProcessMemory(scrap.0, scrap.1, (&raw mut t).cast(), size_of::<SYSTEMTIME>(), None) }?;
+        Ok(Some(t))
+    }
+
+    fn text(w: HWND, t: &SYSTEMTIME) -> String {
+        if style(w) & TIME != 0 {
+            format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond)
+        } else {
+            format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
+        }
+    }
+
+    /// `2027-01-04`, `09:30:00`, or nothing.
+    pub fn get(w: HWND) -> Result<String> {
+        Ok(read(w, &Scrap::new(w)?)?.map(|t| text(w, &t)).unwrap_or_default())
+    }
+
+    /// The numbers of `2027-01-04` or `09:30`.
+    pub fn parse(value: &str, time: bool) -> Option<[u16; 3]> {
+        let mut n: Vec<u16> = value.trim().split(if time { ':' } else { '-' }).map(|s| s.parse().ok()).collect::<Option<_>>()?;
+        if time && n.len() == 2 {
+            n.push(0);
+        }
+        n.try_into().ok()
+    }
+
+    pub fn set(w: HWND, value: &str) -> Result<()> {
+        let scrap = Scrap::new(w)?;
+        let time = style(w) & TIME != 0;
+        let was = read(w, &scrap)?;
+        let mut size = RECT::default();
+        unsafe { GetClientRect(w, &mut size) }?;
+        let click = |x: i32| {
+            let at = pack(x, size.bottom / 2);
+            send(w, WM_LBUTTONDOWN, 1, at);
+            send(w, WM_LBUTTONUP, 0, at);
+        };
+        let tick = || click(size.bottom / 2); // the box an optional date starts with
+        if value.trim().is_empty() {
+            if style(w) & SHOW_NONE == 0 {
+                bail!("this date cannot be empty");
+            }
+            if was.is_some() {
+                tick();
+            }
+            return if read(w, &scrap)?.is_none() { Ok(()) } else { Err(anyhow!("the date did not clear")) };
+        }
+        let [a, b, c] = parse(value, time).ok_or_else(|| anyhow!("write it as {}, not {value:?}", if time { "09:30:00" } else { "2027-01-04" }))?;
+        let mut t = was.unwrap_or(SYSTEMTIME { wYear: 2000, wMonth: 1, wDay: 1, ..Default::default() });
+        if time { (t.wHour, t.wMinute, t.wSecond) = (a, b, c) } else { (t.wYear, t.wMonth, t.wDay) = (a, b, c) }
+        let put = || -> Result<()> {
+            scrap.write(unsafe { std::slice::from_raw_parts((&raw const t).cast::<u8>(), size_of::<SYSTEMTIME>()) })?;
+            if send(w, SET, 0, scrap.1 as isize) == 0 {
+                bail!("the control takes no {value:?}: there is no such date, or it is out of its range");
+            }
+            Ok(())
+        };
+        if was.is_none() {
+            tick();
+        }
+        put()?;
+        // It says nothing when a program changes it, and Windows lets no other program say it.
+        // So one part of it goes a step away and back by arrow keys, which it does tell its owner.
+        // A step can cost a day (31 January, a month up) or be out of range: then the next part.
+        let want = text(w, &t);
+        let now = || Ok::<_, anyhow::Error>(read(w, &scrap)?.map(|t| text(w, &t)).unwrap_or_default());
+        let key = |k| {
+            send(w, WM_KEYDOWN, k, 1);
+            send(w, WM_KEYUP, k, 1);
+        };
+        const UP: usize = 0x26;
+        const RIGHT: usize = 0x27;
+        const DOWN: usize = 0x28;
+        for (away, back) in [(UP, DOWN), (DOWN, UP)] {
+            for part in 0..3 {
+                // Arrows go to the part that was clicked. Being set may turn it back to the first.
+                click(size.bottom + 4);
+                (0..part).for_each(|_| key(RIGHT));
+                key(away);
+                let moved = now()? != want;
+                key(back);
+                if moved && now()? == want {
+                    return Ok(());
+                }
+                put()?;
+            }
+        }
+        bail!("the date is {want} now, but the app was not told")
     }
 }
 
@@ -1104,7 +1300,15 @@ impl Drop for Lift {
 
 #[cfg(test)]
 mod tests {
-    use super::quoted;
+    use super::{date, quoted};
+
+    #[test]
+    fn dates_and_times_are_read() {
+        assert_eq!(date::parse("2027-01-04", false), Some([2027, 1, 4]));
+        assert_eq!(date::parse("9:30", true), Some([9, 30, 0]));
+        assert_eq!(date::parse("2027/01/04", false), None);
+        assert_eq!(date::parse("2027-01", false), None);
+    }
 
     #[test]
     fn arguments_survive_the_command_line() {

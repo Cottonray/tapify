@@ -21,7 +21,7 @@ class Form1 : Form {
   static int count;
 
   Form1() {
-    count++; Text = count == 1 ? "Tapify Form" : "Tapify Form " + count; ClientSize = new Size(520, 505); StartPosition = FormStartPosition.Manual; Location = new Point(160 + 40 * count, 60 + 40 * count);
+    count++; Text = count == 1 ? "Tapify Form" : "Tapify Form " + count; ClientSize = new Size(520, 535); StartPosition = FormStartPosition.Manual; Location = new Point(160 + 40 * count, 60 + 40 * count);
     Add(new Label { Text = "Name" }, 20, 20, 80, 20); Add(name, 110, 18, 200, 24);
     Add(new Label { Text = "PIN" }, 20, 55, 80, 20); Add(pin, 110, 53, 200, 24);
     Add(agree, 110, 86, 120, 24);
@@ -35,6 +35,12 @@ class Form1 : Form {
     pad.MouseDown += (s, e) => result.Text = e.Button == MouseButtons.Right ? "Pad right" : "Pad " + e.Clicks;
     for (int i = 1; i <= 200; i++) rows.Items.Add("Row " + i);
     rows.SelectedIndexChanged += (s, e) => result.Text = "Chose " + (rows.SelectedIndex + 1); Add(rows, 20, 235, 480, 225);
+    // Only here: AppKit's date field is another kind of control.
+    var day = new DateTimePicker { Name = "day", Format = DateTimePickerFormat.Short, ShowCheckBox = true, Value = new DateTime(2027, 1, 4) };
+    var at = new DateTimePicker { Name = "at", Format = DateTimePickerFormat.Time, ShowUpDown = true, Value = new DateTime(2027, 1, 4, 9, 0, 0) };
+    day.ValueChanged += (s, e) => result.Text = day.Checked ? "Day " + day.Value.ToString("yyyy-MM-dd") : "No day";
+    at.ValueChanged += (s, e) => result.Text = "At " + at.Value.ToString("HH:mm:ss");
+    Add(day, 20, 468, 200, 24); Add(at, 240, 468, 200, 24);
     var bar = new MenuStrip(); var file = new ToolStripMenuItem("File");
     file.DropDownItems.Add(new ToolStripMenuItem("New", null, (s, e) => new Form1().Show(), Keys.Control | Keys.N));
     file.DropDownItems.Add(new ToolStripMenuItem("Stamp", null, (s, e) => result.Text = "Stamped", Keys.Control | Keys.T));
