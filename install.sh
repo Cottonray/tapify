@@ -2,7 +2,7 @@
 # Installs tapify from GitHub releases:
 #   curl -fsSL https://raw.githubusercontent.com/Cottonray/tapify/main/install.sh | sh
 #
-# TAPIFY_VERSION      a release tag such as v0.1.0 (default: the latest)
+# TAPIFY_VERSION      a release tag such as v1.0.0 (default: the latest)
 # TAPIFY_INSTALL_DIR  where the command goes (default: ~/.local/bin)
 set -eu
 

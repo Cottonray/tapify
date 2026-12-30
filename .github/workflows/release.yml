@@ -1,4 +1,5 @@
-# Pushing a tag such as v0.1.0 builds every target and publishes a release that install.sh can fetch.
+# Pushing the tag v1.0.0 builds every target and publishes a release that install.sh can fetch.
+# The version stays 1.0.0: moving the tag replaces the files of the release.
 name: release
 on:
   push:
@@ -6,6 +7,11 @@ on:
 
 permissions:
   contents: read
+
+# Two runs of the same tag must not mix their files.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   agent:
@@ -74,6 +80,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { pattern: "tapify-*", merge-multiple: true }
       - run: sha256sum tapify-*.tar.gz tapify-*.zip > SHA256SUMS && cat SHA256SUMS
-      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes tapify-*.tar.gz tapify-*.zip SHA256SUMS
+      - name: Publish, or replace the files of the release that is there
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --clobber tapify-*.tar.gz tapify-*.zip SHA256SUMS
+          else
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes tapify-*.tar.gz tapify-*.zip SHA256SUMS
+          fi
         env:
+          GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
