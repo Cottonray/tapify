@@ -34,6 +34,10 @@ pub struct UiNode {
     /// The part of `resource-id` after `/` (Compose `testTag` lands here).
     pub id: String,
     pub desc: String,
+    /// What an input shows while it is empty (`placeholder` on a web page). A native input also
+    /// gives it as its `text` then; one on a web page gives no text at all.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub hint: String,
     pub clickable: bool,
     pub bounds: Bounds,
     /// Something drawn later that takes touches (a popup, a sheet, its dimmed backdrop) lies over
@@ -123,6 +127,8 @@ pub struct Ui {
     node_password: jmethodID,
     /// API 26+. Before that a hint cannot be told from text.
     node_hint_shown: Option<jmethodID>,
+    /// API 26+.
+    node_hint: Option<jmethodID>,
 
     to_string: jmethodID,
     rect_cls: jclass,
@@ -261,6 +267,7 @@ impl Ui {
             node_refresh: env.method(node, "refresh", "()Z")?,
             node_password: env.method(node, "isPassword", "()Z")?,
             node_hint_shown: env.method(node, "isShowingHintText", "()Z").ok(),
+            node_hint: env.method(node, "getHintText", "()Ljava/lang/CharSequence;").ok(),
             to_string: env.method(object, "toString", "()Ljava/lang/String;")?,
             rect_new: env.method(rect_cls, "<init>", "()V")?,
             rect_left: env.field(rect_cls, "left", "I")?,
@@ -311,12 +318,19 @@ impl Ui {
         let rect = e.new_object(self.rect_cls, self.rect_new, &[])?;
         e.void(n, self.node_bounds, &[v_obj(rect)])?;
         let id = e.string(e.obj(n, self.node_id, &[])?)?.unwrap_or_default();
+        let clickable = e.bool(n, self.node_clickable, &[])?;
+        // Every input can be clicked, so the rest of the screen is not asked.
+        let hint = match self.node_hint {
+            Some(m) if clickable => self.char_seq(e.obj(n, m, &[])?)?,
+            _ => String::new(),
+        };
         Ok(UiNode {
             package: self.char_seq(e.obj(n, self.node_package, &[])?)?,
             text: self.char_seq(e.obj(n, self.node_text, &[])?)?,
             id: id.rsplit('/').next().unwrap_or("").to_string(),
             desc: self.char_seq(e.obj(n, self.node_desc, &[])?)?,
-            clickable: e.bool(n, self.node_clickable, &[])?,
+            hint,
+            clickable,
             covered: false,
             web: false,
             state: e.bool(n, self.node_checked, &[])? as u8
