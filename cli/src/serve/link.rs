@@ -29,7 +29,6 @@ const CONNECT: Duration = Duration::from_secs(5);
 const VIDEO_BACKLOG: usize = 256 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg_attr(windows, allow(dead_code))] // a PC sends no video
 pub enum Codec {
     H264,
     Jpeg,
@@ -229,13 +228,11 @@ impl Link {
         }
     }
 
-    #[cfg_attr(windows, allow(dead_code))]
     pub fn video(&self, device: usize, packet: &Packet) {
         self.state().video(device, packet);
     }
 
     /// How long nothing has come from the master.
-    #[cfg_attr(windows, allow(dead_code))]
     pub fn silence(&self) -> Duration {
         self.state().heard.elapsed()
     }

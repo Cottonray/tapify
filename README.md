@@ -496,7 +496,8 @@ A real iPhone lets nobody but its user decide: press the button with `alert`.
 
 ## Lending simulators and apps to a server — `tapify serve`
 
-A Mac can lend its simulators, and a Mac or a Windows PC some of its apps, to a server that people use from a browser. The
+A Mac can lend its simulators, a Mac or a Windows PC some of its apps, and a Windows PC its whole screen, to a server that
+people use from a browser. The
 server is not part of this repository. The computer dials out, so it opens no port.
 
 <p align="center">
@@ -525,6 +526,19 @@ or program name behind it.
 The server sends the ops of [Desktop apps](#desktop-apps), without those that look at other apps or move windows and focus.
 What it started is closed, unsaved work included, when the server starts over. On Windows, run it in the
 logged-on session.
+
+`"screen": true` in `desktop` lends the whole screen of a Windows PC as well, with or without `apps`. **Whoever the server
+lets in can then do everything the logged-on user can**, so lend a PC that is there to be tested on.
+
+* The main display is sent as H.264, up to 20 times a second and only when it changed, or as JPEG for browsers without a
+  video decoder. A screen above 1920 x 1200 is shrunk. Encoder and input are the ones Windows brings; nothing is installed.
+* Unlike the ops above this moves the real pointer and types into the window in front. Actions are `touch` (`down` ·
+  `move` · `up` · `cancel`, with `button`: `left` · `right` · `middle`; a `move` with nothing held only moves the pointer), `tap`,
+  `wheel` (`dx`, `dy` in pixels), `press` (`"Control+Shift+S"`) and `text`, in any language.
+* A button that is held when the link goes away is let go after a second.
+* A locked screen, a UAC prompt on the secure desktop, or a session whose Remote Desktop was closed cannot be seen or
+  operated. The device then says `"screen": false` and goes on when the desktop is back.
+* Windows that run as administrator take input only when `tapify` does too.
 
 `phones` names real iPhones paired with this Mac (`xcrun devicectl list devices`), on a cable or the same Wi-Fi. The server can
 install an `.ipa` on them and nothing else: no screen, no touch. The `.ipa` must be signed for the phone (Ad Hoc or

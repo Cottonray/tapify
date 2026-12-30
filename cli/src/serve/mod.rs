@@ -1,5 +1,5 @@
 //! `tapify serve`: lends this machine to a server. A Mac can lend simulators, a Mac or a Windows
-//! PC can lend desktop apps, those its owner names and no others.
+//! PC can lend desktop apps, those its owner names and no others. A Windows PC can also lend its screen.
 //!
 //! The machine dials out; it opens no port. See `link` for how the connection survives trouble.
 
@@ -14,6 +14,8 @@ mod net;
 mod pc;
 #[cfg(target_os = "macos")]
 mod phones;
+#[cfg(windows)]
+mod screen;
 #[cfg(target_os = "macos")]
 mod sim;
 #[cfg(target_os = "macos")]
@@ -123,7 +125,7 @@ pub fn run(path: Option<PathBuf>) -> Result<()> {
     #[cfg(target_os = "macos")]
     slot.set(link.clone()).ok();
     if let Some(pc) = &pc {
-        println!("lending {} to {}", pc.apps(), config.master);
+        println!("lending {} to {}", pc.lent(), config.master);
     }
     #[cfg(target_os = "macos")]
     if !config.udids.is_empty() {
@@ -135,6 +137,10 @@ pub fn run(path: Option<PathBuf>) -> Result<()> {
     }
     let l = link.clone();
     let changed = Box::new(move || l.devices(inventory()));
+    #[cfg(windows)]
+    if let Some(pc) = &pc {
+        pc.start_screen(&link);
+    }
     #[cfg(target_os = "macos")]
     start(link.clone(), changed);
     #[cfg(windows)]

@@ -1,13 +1,18 @@
 //! The desktop apps this machine lends. Only what its owner listed can be started, under the
-//! names given there, and only what this agent started can be read, operated or quit.
+//! names given there, and only what this agent started can be read, operated or quit. A Windows PC
+//! can lend its whole screen as well, when its owner says so (`screen`).
 
 use super::link::{Event, Link};
 use super::answer;
+#[cfg(windows)]
+use super::screen::{Inputs, Screen};
 use crate::desktop::{permissions, Desktop};
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Map, Value};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
+#[cfg(windows)]
+use std::sync::Mutex;
 
 /// What the master may ask for. `activate`, `apps` and `attach` are not among them: they would
 /// take the owner's screen, or reach apps that are not lent.
@@ -29,17 +34,33 @@ pub struct Pc {
     name: String,
     apps: Map<String, Value>,
     jobs: Sender<Job>,
+    #[cfg(windows)]
+    screen: Option<(Arc<Screen>, Mutex<Option<Inputs>>)>,
 }
 
 impl Pc {
     pub fn new(id: &str, config: &Value) -> Result<(Arc<Pc>, Work)> {
         let apps = config["apps"].as_object().cloned().unwrap_or_default();
-        if apps.is_empty() || apps.values().any(|a| !a.is_string()) {
-            bail!("\"desktop\" needs \"apps\": {{\"name to show\": \"path, bundle id or program name\"}}");
+        let screen = config["screen"] == true;
+        if screen && !cfg!(windows) {
+            bail!("\"screen\": only a Windows PC can lend its screen");
+        }
+        if apps.is_empty() && !screen || apps.values().any(|a| !a.is_string()) {
+            bail!("\"desktop\" needs \"apps\": {{\"name to show\": \"path, bundle id or program name\"}}, or \"screen\": true on Windows");
         }
         let (jobs, queue) = channel();
         let name = config["name"].as_str().unwrap_or(id).to_string();
-        let pc = Arc::new(Pc { serial: format!("desktop:{id}"), name, apps, jobs });
+        let pc = Arc::new(Pc {
+            serial: format!("desktop:{id}"),
+            name,
+            apps,
+            jobs,
+            #[cfg(windows)]
+            screen: screen.then(|| {
+                let (screen, inputs) = Screen::new();
+                (Arc::new(screen), Mutex::new(Some(inputs)))
+            }),
+        });
         Ok((pc.clone(), Work { pc, queue }))
     }
 
@@ -47,14 +68,57 @@ impl Pc {
         self.apps.keys().cloned().collect::<Vec<_>>().join(", ")
     }
 
+    /// Everything that is lent, for the owner to read.
+    pub fn lent(&self) -> String {
+        #[cfg(windows)]
+        if self.screen.is_some() {
+            return ["the whole screen", &self.apps()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
+        }
+        self.apps()
+    }
+
+    /// The PC is the only device a Windows agent has, so it is number 0.
+    #[cfg(windows)]
+    pub fn start_screen(&self, link: &Arc<Link>) {
+        if let Some((screen, inputs)) = &self.screen {
+            if let Some(inputs) = inputs.lock().unwrap().take() {
+                screen.start(inputs, link, 0);
+            }
+        }
+    }
+
     pub fn describe(&self) -> Value {
         let p = permissions();
         let ready = p["accessibility"] == true && p["screenRecording"] == true || p["desktop"] == true;
-        json!({"serial": self.serial, "platform": "desktop", "os": std::env::consts::OS, "model": self.name, "ready": ready,
-               "apps": self.apps.keys().collect::<Vec<_>>()})
+        #[allow(unused_mut)]
+        let mut about = json!({"serial": self.serial, "platform": "desktop", "os": std::env::consts::OS, "model": self.name, "ready": ready,
+               "apps": self.apps.keys().collect::<Vec<_>>()});
+        // Missing when it is not lent, false while nobody could see it.
+        #[cfg(windows)]
+        if self.screen.is_some() {
+            about["screen"] = json!(super::screen::visible());
+        }
+        about
     }
 
     pub fn hear(&self, event: &Event) {
+        #[cfg(windows)]
+        if let Some((screen, _)) = &self.screen {
+            match event {
+                Event::Reset => screen.reset(),
+                Event::KeyFrame => screen.key_frame(),
+                Event::Message(m) if m["watch"]["serial"] == *self.serial => screen.watch(m["watch"]["h264"] == true, m["watch"]["jpeg"] == true),
+                Event::Message(m) if m["key"] == *self.serial => screen.key_frame(),
+                Event::Message(m) => {
+                    let path = m["path"].as_str().unwrap_or_default().replace("%3A", ":");
+                    match (m["id"].as_str(), path.strip_suffix(&format!("?serial={}", self.serial))) {
+                        (Some(id), Some("/prepare")) => screen.ask(id, Value::Null),
+                        (Some(id), Some("/action")) => screen.ask(id, m["body"].clone()),
+                        _ => {}
+                    }
+                }
+            }
+        }
         match event {
             Event::Reset => drop(self.jobs.send(Job::Quit)),
             Event::Message(m) => {
@@ -149,5 +213,6 @@ mod tests {
             assert!(pc.allowed(json!({"op": op, "app": "Form"})).is_err());
         }
         assert!(Pc::new("a", &json!({"apps": {}})).is_err());
+        assert_eq!(Pc::new("a", &json!({"screen": true})).is_ok(), cfg!(windows));
     }
 }

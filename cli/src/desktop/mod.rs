@@ -9,7 +9,7 @@
 //! and clicks addressed to a window are ideas from vercel-labs/agent-desktop.
 
 pub mod bench;
-mod keys;
+pub mod keys;
 #[cfg(target_os = "macos")]
 #[path = "mac.rs"]
 mod os;
